@@ -3,9 +3,12 @@
 
 #include <atomic>
 #include <boost/algorithm/string.hpp>
+#include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "rdcp/types/execution_state.h"
 

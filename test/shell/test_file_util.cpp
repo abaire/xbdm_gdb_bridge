@@ -4,6 +4,7 @@
 #include <set>
 
 #include "configure_test.h"
+#include "shell/commands.h"
 #include "shell/file_util.h"
 #include "test_util/mock_xbdm_server/mock_server_debugger_interface_fixture.h"
 #include "test_util/mock_xbdm_server/mock_xbdm_server.h"
@@ -212,6 +213,95 @@ FILE_UTIL_TEST_CASE(UploadDirectoryAbortsOnExisting) {
 
   BOOST_CHECK(!result);
   BOOST_CHECK(uploaded_files.empty());
+}
+
+FILE_UTIL_TEST_CASE(UploadDirectoryWithTrailingSeparatorUsesDirectoryName) {
+  CreateLocalFile("a.txt");
+  CreateLocalFile("sub/b.txt");
+
+  AddRemoteDirectory("e:\\target");
+
+  std::stringstream out;
+  auto local_path = temp_dir.string() + "/";
+  bool result =
+      UploadDirectory(*interface, local_path, "e:\\target",
+                      UploadFileOverwriteAction::OVERWRITE, false, false, out);
+
+  BOOST_CHECK(result);
+  std::string expected_root =
+      "e:\\target\\" + temp_dir.filename().string() + "\\";
+
+  BOOST_CHECK(created_dirs.count(expected_root));
+  BOOST_CHECK(created_dirs.count(expected_root + "sub\\"));
+  BOOST_CHECK(uploaded_files.count(expected_root + "a.txt"));
+  BOOST_CHECK(uploaded_files.count(expected_root + "sub\\b.txt"));
+  BOOST_CHECK_EQUAL(uploaded_files.size(), 2);
+}
+
+FILE_UTIL_TEST_CASE(PutFileDirectoryPreservesSubdirectories) {
+  CreateLocalFile("a.txt");
+  CreateLocalFile("sub/b.txt");
+  CreateLocalFile("sub/deeper/c.txt");
+
+  AddRemoteDirectory("e:\\target");
+
+  std::stringstream out;
+  CommandPutFile cmd;
+  ArgParser args("putfile",
+                 std::vector<std::string>{temp_dir.string(), "e:\\target"});
+  BOOST_REQUIRE(cmd(*interface, args, out) == Command::HANDLED);
+
+  std::string expected_root =
+      "e:\\target\\" + temp_dir.filename().string() + "\\";
+  BOOST_CHECK(created_dirs.count(expected_root));
+  BOOST_CHECK(created_dirs.count(expected_root + "sub\\"));
+  BOOST_CHECK(created_dirs.count(expected_root + "sub\\deeper\\"));
+  BOOST_CHECK(uploaded_files.count(expected_root + "a.txt"));
+  BOOST_CHECK(uploaded_files.count(expected_root + "sub\\b.txt"));
+  BOOST_CHECK(uploaded_files.count(expected_root + "sub\\deeper\\c.txt"));
+  BOOST_CHECK_EQUAL(uploaded_files.size(), 3);
+}
+
+FILE_UTIL_TEST_CASE(PutFileDirectoryContentsOnlyFlag) {
+  CreateLocalFile("a.txt");
+  CreateLocalFile("sub/b.txt");
+
+  AddRemoteDirectory("e:\\target");
+
+  std::stringstream out;
+  CommandPutFile cmd;
+  ArgParser args("putfile",
+                 std::vector<std::string>{temp_dir.string(), "e:\\target",
+                                          "--contents-only"});
+  BOOST_REQUIRE(cmd(*interface, args, out) == Command::HANDLED);
+
+  BOOST_CHECK(created_dirs.count("e:\\target\\sub\\"));
+  BOOST_CHECK(uploaded_files.count("e:\\target\\a.txt"));
+  BOOST_CHECK(uploaded_files.count("e:\\target\\sub\\b.txt"));
+  BOOST_CHECK_EQUAL(uploaded_files.size(), 2);
+  BOOST_CHECK(!created_dirs.count("e:\\target\\" +
+                                  temp_dir.filename().string() + "\\"));
+}
+
+FILE_UTIL_TEST_CASE(PutFileDirectoryFlattenFlag) {
+  CreateLocalFile("a.txt");
+  CreateLocalFile("sub/b.txt");
+  CreateLocalFile("sub/deeper/c.txt");
+
+  AddRemoteDirectory("e:\\target");
+
+  std::stringstream out;
+  CommandPutFile cmd;
+  ArgParser args("putfile",
+                 std::vector<std::string>{temp_dir.string(), "e:\\target",
+                                          "--contents-only", "--flatten"});
+  BOOST_REQUIRE(cmd(*interface, args, out) == Command::HANDLED);
+
+  BOOST_CHECK(uploaded_files.count("e:\\target\\a.txt"));
+  BOOST_CHECK(uploaded_files.count("e:\\target\\b.txt"));
+  BOOST_CHECK(uploaded_files.count("e:\\target\\c.txt"));
+  BOOST_CHECK_EQUAL(uploaded_files.size(), 3);
+  BOOST_CHECK_EQUAL(created_dirs.size(), 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

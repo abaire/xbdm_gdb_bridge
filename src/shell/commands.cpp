@@ -977,8 +977,8 @@ Command::Result CommandPutFile::operator()(XBOXInterface& interface,
                           : UploadFileOverwriteAction::ABORT);
 
   if (is_directory) {
-    bool contents_only = args.ArgExists("contents-only");
-    bool flatten = args.ArgExists("flatten");
+    bool contents_only = args.ArgExists("--contents-only", "contents-only");
+    bool flatten = args.ArgExists("--flatten", "flatten");
     UploadDirectory(interface, local_path, remote_path, overwrite_action,
                     contents_only, flatten, out);
   } else {
