@@ -17,6 +17,7 @@ class SelectThread {
  public:
   SelectThread() : SelectThread("") {};
   explicit SelectThread(std::string debug_name);
+  ~SelectThread();
 
   void Start();
   void Stop();

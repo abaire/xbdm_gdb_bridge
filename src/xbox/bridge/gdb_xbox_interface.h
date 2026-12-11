@@ -51,6 +51,9 @@ class GDBXBOXInterface : public DebuggerXBOXInterface {
 
  private:
   std::shared_ptr<DelegatingServer> gdb_server_;
+  //! Becomes ready once gdb_server_ has been removed from the SelectThread and
+  //! its listening socket has actually been closed.
+  std::shared_future<void> gdb_server_removed_;
   std::shared_ptr<GDBBridge> gdb_bridge_;
   std::shared_ptr<boost::asio::thread_pool> gdb_executor_;
   std::string gdb_launch_target_;

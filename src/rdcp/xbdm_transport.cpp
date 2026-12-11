@@ -8,8 +8,13 @@
 #include "util/logging.h"
 
 bool XBDMTransport::Connect(const IPAddress& address) {
-  if (socket_ >= 0) {
-    Close();
+  // Closing a transport permanently releases its descriptors, so a transport
+  // may only be connected once. Callers must create a new XBDMTransport to
+  // reconnect.
+  if (IsShutdown() || IsConnected()) {
+    LOG_XBDM(error) << Name() << " Connect called on a "
+                    << (IsShutdown() ? "closed" : "connected") << " transport";
+    return false;
   }
 
   LOG_XBDM(trace) << Name() << " connecting to XBDM at " << address;
@@ -46,8 +51,6 @@ void XBDMTransport::Close() {
     request->Abandon();
   }
   request_queue_.clear();
-
-  SignalProcessingNeeded();
 }
 
 void XBDMTransport::SetConnected() {

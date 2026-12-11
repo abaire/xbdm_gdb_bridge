@@ -106,9 +106,18 @@ void XBDMContext::OnNotificationChannelConnected(int sock, IPAddress& address) {
     notification_transports_.insert(transport);
   }
 
-  select_thread_->AddConnection(transport, [this, transport]() {
-    const std::lock_guard lock(notification_transports_lock_);
-    notification_transports_.erase(transport);
+  // The SelectThread may outlive this context, so it must not retain a raw
+  // `this`. Hold the transport weakly as well to avoid a reference cycle
+  // through the SelectThread's callback map.
+  std::weak_ptr<XBDMContext> weak_self = weak_from_this();
+  std::weak_ptr<XBDMNotificationTransport> weak_transport = transport;
+  select_thread_->AddConnection(transport, [weak_self, weak_transport]() {
+    auto self = weak_self.lock();
+    if (!self) {
+      return;
+    }
+    const std::lock_guard lock(self->notification_transports_lock_);
+    self->notification_transports_.erase(weak_transport.lock());
   });
 }
 

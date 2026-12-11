@@ -54,8 +54,12 @@ bool TCPConnection::HasBufferedData() {
 
 int TCPConnection::Select(fd_set& read_fds, fd_set& write_fds,
                           fd_set& except_fds) {
-  int ret = TCPSocketBase::Select(read_fds, write_fds, except_fds);
   const std::lock_guard lock(socket_lock_);
+  if (is_shutdown_) {
+    return -1;
+  }
+
+  int ret = TCPSocketBase::Select(read_fds, write_fds, except_fds);
   if (socket_ < 0) {
     return ret;
   }
@@ -207,7 +211,7 @@ void TCPConnection::FlushAndClose() {
   const std::lock_guard socket_lock(socket_lock_);
   {
     const std::lock_guard write_lock(write_lock_);
-    if (!write_buffer_.empty()) {
+    if (socket_ >= 0 && !write_buffer_.empty()) {
       close_after_flush_ = true;
       return;
     }
