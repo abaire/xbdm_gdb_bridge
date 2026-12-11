@@ -259,9 +259,9 @@ void GDBBridge::HandleInterruptRequest(const GDBPacket& packet) {
     return;
   }
 
-  if (debugger_->CurrentKnownState() != S_STARTED && !debugger_->Go()) {
-    LOG_GDB(error) << "Failed to Go after halt all";
-  }
+  // The target is intentionally left stopped, as it is after a breakpoint or
+  // the initial halt on connection. The vCont that resumes the target will
+  // continue the threads and resume execution.
 
   // ActiveThread() may poll the target, so it is called without holding
   // stop_packet_lock_.

@@ -168,7 +168,8 @@ BRIDGE_TEST_CASE(ResumeDoesNotPollThreads) {
 }
 
 //! An interrupt reports the halted thread named by the break notification
-//! without interrogating other threads.
+//! without interrogating other threads, and leaves the target stopped so that a
+//! subsequent continue resumes it.
 BRIDGE_TEST_CASE(InterruptReportsHaltedThreadWithoutPolling) {
   server->AddThread("first");
   auto second_thread = server->AddThread("second");
@@ -194,10 +195,12 @@ BRIDGE_TEST_CASE(InterruptReportsHaltedThreadWithoutPolling) {
   BOOST_TEST(halted_thread != second_thread);
 
   BOOST_TEST(TotalIsStoppedRequests(halted_thread) == 0);
+  BOOST_TEST(server->GetExecutionState() == S_STOPPED);
 
   // The break notification for the halt must not produce a second reply,
   // either immediately or once GDB resumes.
   ContinueAndExpectNoReply();
+  BOOST_TEST(server->GetExecutionState() == S_STARTED);
 }
 
 //! A single step is reported via the single step notification without
