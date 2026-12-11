@@ -3,6 +3,7 @@
 
 #include <sys/select.h>
 
+#include <atomic>
 #include <chrono>
 #include <optional>
 #include <string>
@@ -49,7 +50,7 @@ class SelectableBase {
 
  protected:
   std::string name_;
-  bool is_shutdown_{false};
+  std::atomic<bool> is_shutdown_{false};
 };
 
 template <class OS>

@@ -1,9 +1,11 @@
 #include "select_thread.h"
 
+#include <fcntl.h>
 #include <sys/socket.h>
 
 #include <chrono>
 #include <future>
+#include <string>
 #include <unordered_set>
 #include <utility>
 
@@ -41,6 +43,28 @@ void FutureTimeToTimevalTimeout(
       std::chrono::duration_cast<std::chrono::microseconds>(remaining - secs);
   timeout.tv_sec = secs.count();
   timeout.tv_usec = usecs.count();
+}
+
+//! Returns a description of any descriptors in the given sets that are in state
+//! EBADF.
+std::string DescribeInvalidDescriptors(const fd_set& read_fds,
+                                       const fd_set& write_fds,
+                                       const fd_set& except_fds, int max_fd) {
+  std::string ret;
+  for (int fd = 0; fd <= max_fd; ++fd) {
+    if (!FD_ISSET(fd, &read_fds) && !FD_ISSET(fd, &write_fds) &&
+        !FD_ISSET(fd, &except_fds)) {
+      continue;
+    }
+    if (fcntl(fd, F_GETFD) < 0 && errno == EBADF) {
+      ret += ret.empty() ? " (invalid fds: " : ", ";
+      ret += std::to_string(fd);
+    }
+  }
+  if (!ret.empty()) {
+    ret += ')';
+  }
+  return ret;
 }
 
 }  // namespace
@@ -107,14 +131,16 @@ void SelectThread::ThreadMain() {
         select(max_fd + 1, &recv_fds, &send_fds, &except_fds, timeout_ptr);
 
     if (fds < 0) {
-      char buffer[256];
-      strerror_r(errno, buffer, 256);
-      LOG(error) << debug_name_ << " select failed " << errno << " - "
-                 << buffer;
-      if (errno != EBADF) {
-        LOG(error) << debug_name_ << "select failed " << errno << " - "
-                   << buffer;
+      int err = errno;
+      if (err == EINTR) {
+        continue;
       }
+
+      char buffer[256];
+      strerror_r(err, buffer, 256);
+      LOG(error) << debug_name_ << " select failed " << err << " - " << buffer
+                 << DescribeInvalidDescriptors(recv_fds, send_fds, except_fds,
+                                               max_fd);
       // TODO: Determine if this would ever be recoverable.
       WaitMilliseconds(kMinSleepMilliseconds);
       continue;

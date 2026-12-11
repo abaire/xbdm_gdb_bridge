@@ -14,14 +14,21 @@ SignalingBase::SignalingBase(const std::string& name) : SelectableBase(name) {
 }
 
 SignalingBase::~SignalingBase() {
-  for (int i = 0; i < 2; ++i) {
-    if (pipe_fds_[i] >= 0) {
-      close(pipe_fds_[i]);
+  const std::lock_guard lock(pipe_lock_);
+  for (int& pipe_fd : pipe_fds_) {
+    if (pipe_fd >= 0) {
+      close(pipe_fd);
+      pipe_fd = -1;
     }
   }
+  for (int fd : deferred_close_fds_) {
+    close(fd);
+  }
+  deferred_close_fds_.clear();
 }
 
 void SignalingBase::SignalProcessingNeeded() const {
+  const std::lock_guard lock(pipe_lock_);
   if (pipe_fds_[1] < 0) {
     return;
   }
@@ -31,6 +38,7 @@ void SignalingBase::SignalProcessingNeeded() const {
 }
 
 int SignalingBase::Select(fd_set& read_fds, fd_set&, fd_set&) {
+  const std::lock_guard lock(pipe_lock_);
   if (pipe_fds_[0] < 0) {
     return -1;
   }
@@ -42,6 +50,7 @@ int SignalingBase::Select(fd_set& read_fds, fd_set&, fd_set&) {
 
 bool SignalingBase::Process(const fd_set& read_fds, const fd_set&,
                             const fd_set&) {
+  const std::lock_guard lock(pipe_lock_);
   if (pipe_fds_[0] < 0) {
     return false;
   }
@@ -57,10 +66,39 @@ bool SignalingBase::Process(const fd_set& read_fds, const fd_set&,
 }
 
 void SignalingBase::Close() {
+  const std::lock_guard lock(pipe_lock_);
+  if (pipe_fds_[1] >= 0) {
+    // Wake the SelectThread so that it notices the closure and removes this
+    // selectable, at which point the descriptors are actually released.
+    char ignored = 'a';
+    write(pipe_fds_[1], &ignored, 1);
+  }
+
   for (int& pipe_fd : pipe_fds_) {
     if (pipe_fd >= 0) {
-      close(pipe_fd);
+      deferred_close_fds_.push_back(pipe_fd);
       pipe_fd = -1;
     }
+  }
+}
+
+void SignalingBase::NotifyRemoved() { CloseDeferredDescriptors(); }
+
+void SignalingBase::DeferClose(int fd) {
+  if (fd < 0) {
+    return;
+  }
+  const std::lock_guard lock(pipe_lock_);
+  deferred_close_fds_.push_back(fd);
+}
+
+void SignalingBase::CloseDeferredDescriptors() {
+  std::vector<int> fds;
+  {
+    const std::lock_guard lock(pipe_lock_);
+    fds.swap(deferred_close_fds_);
+  }
+  for (int fd : fds) {
+    close(fd);
   }
 }

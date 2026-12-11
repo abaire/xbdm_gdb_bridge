@@ -41,8 +41,6 @@ class TaskConnection : public SignalingBase {
 
   std::multimap<std::chrono::steady_clock::time_point, std::function<void()>>
       delayed_tasks_;
-
-  int pipe_fds_[2]{-1, -1};
 };
 
 template <typename Rep, typename Period>

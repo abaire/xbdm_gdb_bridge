@@ -42,6 +42,7 @@ class XBDMTransport : public TCPConnection {
   void NotifyRemoved() override {
     state_ = ConnectionState::DISCONNECTED;
     is_shutdown_ = true;
+    TCPConnection::NotifyRemoved();
   }
 
  protected:
