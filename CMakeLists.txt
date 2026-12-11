@@ -677,6 +677,28 @@ target_link_libraries(
 )
 add_test(NAME rdcp_tests COMMAND rdcp_tests)
 
+# net_tests
+add_executable(
+        net_tests
+        test/net/test_main.cpp
+        test/net/test_select_thread.cpp
+)
+target_include_directories(
+        net_tests
+        PRIVATE src
+        PRIVATE test
+)
+target_link_libraries(
+        net_tests
+        LINK_PRIVATE
+        Boost::log
+        Boost::unit_test_framework
+        LINK_PRIVATE
+        xbdm_gdb_bridge_net
+        xbdm_gdb_bridge_util
+)
+add_test(NAME net_tests COMMAND net_tests)
+
 # util_tests
 add_executable(
         util_tests

@@ -31,7 +31,8 @@ class SelectThread {
 
   void AddConnection(const std::shared_ptr<SelectableBase>& conn);
   //! Registers the given connection along with a callback function to be
-  //! invoked when the connection is closed.
+  //! invoked (on the SelectThread) once the connection has been closed and
+  //! removed. The callback is released after it is invoked.
   void AddConnection(const std::shared_ptr<SelectableBase>& conn,
                      std::function<void()> on_close);
 

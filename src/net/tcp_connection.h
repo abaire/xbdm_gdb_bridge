@@ -40,6 +40,7 @@ class TCPConnection : public TCPSocketBase {
   std::vector<uint8_t>::iterator FirstIndexOf(
       const std::vector<uint8_t>& pattern);
 
+  //! Closes the connection once all buffered data has been sent.
   void FlushAndClose();
 
  protected:
@@ -49,6 +50,8 @@ class TCPConnection : public TCPSocketBase {
   virtual void DoSend();
 
  protected:
+  // Lock ordering: socket_lock_ must be acquired before write_lock_ or
+  // read_lock_ when more than one is held.
   std::recursive_mutex read_lock_;
   std::vector<uint8_t> read_buffer_;
   std::recursive_mutex write_lock_;
