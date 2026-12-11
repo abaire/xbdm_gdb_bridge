@@ -248,6 +248,11 @@ void GDBBridge::HandleInterruptRequest(const GDBPacket& packet) {
   LOG_GDB(trace) << "Processing GDB interrupt request";
 #endif
 
+  // The halt is generally followed by a thread notification that will send the
+  // stop reply via the usual path. Marking the stop as awaited before halting
+  // ensures that exactly one reply is sent, whichever path sends it.
+  MarkWaitingForStopPacket();
+
   if (!debugger_->HaltAllResumingIfNeeded()) {
     LOG_GDB(error) << "Failed to halt on GDB interrupt request";
     SendError(EBADMSG);
@@ -258,8 +263,16 @@ void GDBBridge::HandleInterruptRequest(const GDBPacket& packet) {
     LOG_GDB(error) << "Failed to Go after halt all";
   }
 
+  // ActiveThread() may poll the target, so it is called without holding
+  // stop_packet_lock_.
   auto thread = debugger_->ActiveThread();
   assert(thread);
+
+  const std::lock_guard lock(stop_packet_lock_);
+  if (!waiting_on_stop_packet_) {
+    // Already reported in response to a thread notification.
+    return;
+  }
   if (!SendThreadStopPacket(thread)) {
     LOG_GDB(error) << "Failed to send stop reason on GDB interrupt request";
     SendOK();
@@ -1339,6 +1352,11 @@ void GDBBridge::HandleVCont(const std::string& args) {
     SendError(EBADMSG);
   }
 
+  // Must precede any resumption of the target, as stepping resumes execution
+  // immediately and the resulting stop notifications may arrive before this
+  // handler completes.
+  MarkWaitingForStopPacket();
+
   std::vector<std::string> commands;
   boost::split(commands, args, boost::is_any_of(";"));
 
@@ -1412,24 +1430,20 @@ void GDBBridge::HandleVCont(const std::string& args) {
     SendEmpty();
   }
 
-  MarkWaitingForStopPacket();
   if (!debugger_->Go()) {
     LOG_GDB(warning) << "Go failed in vCont handler.";
   }
 }
 
 void GDBBridge::MarkWaitingForStopPacket() {
-  auto thread = debugger_->GetFirstStoppedThread();
-
+  // The stop packet is sent in response to the notifications that accompany
+  // the next stop rather than by polling for already stopped threads, as the
+  // threads are generally continued before the target is resumed.
   const std::lock_guard lock(stop_packet_lock_);
   // Any fallback scheduled for a previous stop is obsolete.
   ++stop_generation_;
-  if (thread) {
-    SendThreadStopPacket(thread);
-    waiting_on_stop_packet_.store(false);
-  } else {
-    waiting_on_stop_packet_.store(true);
-  }
+  execution_state_changed_since_waiting_ = false;
+  waiting_on_stop_packet_.store(true);
 }
 
 void GDBBridge::SendStopPacketIfWaiting(
@@ -1440,6 +1454,14 @@ void GDBBridge::SendStopPacketIfWaiting(
     return;
   }
   if (stop_generation && *stop_generation != stop_generation_) {
+    return;
+  }
+  if (!execution_state_changed_since_waiting_) {
+    // XBDM reports a change in execution state before any thread-specific
+    // stop notification, so this notification belongs to a stop that
+    // preceded the wait (e.g., the break notification for a halt that has
+    // already been reported).
+    LOG_GDB(trace) << "Ignoring stale thread stop notification.";
     return;
   }
   SendThreadStopPacket(thread);
@@ -1513,6 +1535,11 @@ void GDBBridge::OnNotification(
 
 void GDBBridge::OnExecutionStateChanged(
     const std::shared_ptr<NotificationExecutionStateChanged>& msg) {
+  {
+    const std::lock_guard lock(stop_packet_lock_);
+    execution_state_changed_since_waiting_ = true;
+  }
+
   // TODO: Report reboots as well?
   if (msg->state != ExecutionState::S_STOPPED) {
     return;

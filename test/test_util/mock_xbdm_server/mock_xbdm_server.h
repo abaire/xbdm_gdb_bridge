@@ -281,6 +281,24 @@ class MockXBDMServer {
       uint32_t thread_id, const std::string& stop_reason = "debugstr");
 
   /**
+   * Returns true until the simulated title has finished starting up (i.e.,
+   * has created its initial threads). Threads added afterward are never
+   * reported as created.
+   */
+  [[nodiscard]] bool IsStartingUp() {
+    std::lock_guard lock(state_mutex_);
+    return state_.IsStartingUp();
+  }
+
+  /**
+   * Posts an arbitrary notification, ordered after any notifications that have
+   * already been posted.
+   */
+  void SimulateNotification(const std::string& message) {
+    PostNotification(message);
+  }
+
+  /**
    * Performs a fake dashboard bootup
    */
   void SimulateBootToDashboard();
@@ -298,10 +316,14 @@ class MockXBDMServer {
   bool HandleGetContext(ClientTransport& client, const std::string& parameters);
   bool HandleGetMem2(ClientTransport& client, const std::string& parameters);
   bool HandleSetMem(ClientTransport& client, const std::string& parameters);
+  bool HandleSetContext(ClientTransport& client, const std::string& parameters);
   bool HandleGo(ClientTransport& client, const std::string& parameters);
   bool HandleHalt(ClientTransport& client, const std::string& parameters);
   //! Halts the given thread (or the lowest-numbered running thread if 0).
   void ApplyHalt(uint32_t thread_id);
+  //! Completes any pending single steps, as if each stepping thread had
+  //! executed one instruction after "go".
+  void CompletePendingSingleSteps();
   bool HandleStop(ClientTransport& client, const std::string& parameters);
   bool HandleIsStopped(ClientTransport& client, const std::string& parameters);
   bool HandleModules(ClientTransport& client, const std::string& parameters);

@@ -30,6 +30,9 @@ struct SimulatedThread {
   // Threads may be stopped by XBDM.
   bool stopped{false};
   std::string stop_reason;
+  // Set when the trap flag is set via "setcontext". Once the thread is
+  // continued, the next "go" completes the single step.
+  bool single_step_pending{false};
 
   // Threads may be suspended by the OS or via XBDM "suspend" and resumed via
   // "resume".

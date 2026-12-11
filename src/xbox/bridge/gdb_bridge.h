@@ -149,6 +149,11 @@ class GDBBridge : public std::enable_shared_from_this<GDBBridge> {
 
   bool send_thread_events_{false};
   std::atomic<bool> waiting_on_stop_packet_{false};
+  //! Set when any execution state notification is received after
+  //! waiting_on_stop_packet_ is set. Thread-specific stop notifications
+  //! received before then belong to an earlier stop. Guarded by
+  //! stop_packet_lock_.
+  bool execution_state_changed_since_waiting_{false};
   //! Incremented on every S_STOPPED notification, whenever a stop packet is
   //! sent or awaited, and when the bridge is stopped, invalidating any pending
   //! fallback stop packet.

@@ -16,7 +16,15 @@ using namespace std::chrono_literals;
 
 namespace {
 constexpr uint32_t kBreakAddress = 0x00012340;
+
+//! Extracts the thread ID from a "T..thread:<id>;" stop reply.
+uint32_t ThreadIDFromStopReply(const std::string& reply) {
+  static constexpr char kThreadKey[] = "thread:";
+  auto start = reply.find(kThreadKey);
+  BOOST_REQUIRE(start != std::string::npos);
+  return std::stoul(reply.substr(start + sizeof(kThreadKey) - 1), nullptr, 16);
 }
+}  // namespace
 
 BOOST_FIXTURE_TEST_SUITE(StopReplyTests, GDBBridgeFixture)
 
@@ -143,6 +151,85 @@ BRIDGE_TEST_CASE(ExternalStopReportsHaltedThread) {
   reply = gdb.Receive(kReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+//! Resuming does not interrogate threads for an earlier stop, as they have
+//! just been continued.
+BRIDGE_TEST_CASE(ResumeDoesNotPollThreads) {
+  server->AddThread("first");
+  server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ResetIsStoppedRequests();
+
+  ContinueAndExpectNoReply();
+
+  BOOST_TEST(TotalIsStoppedRequests() == 0);
+}
+
+//! An interrupt reports the halted thread named by the break notification
+//! without interrogating other threads.
+BRIDGE_TEST_CASE(InterruptReportsHaltedThreadWithoutPolling) {
+  server->AddThread("first");
+  auto second_thread = server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  // Make a thread that will not be halted the active thread, so that any
+  // polling would interrogate it.
+  BOOST_REQUIRE(
+      server->SimulateExecutionBreakpoint(kBreakAddress, second_thread));
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_REQUIRE(*reply == StopReplyForThread(second_thread));
+  ContinueAndExpectNoReply();
+  ResetIsStoppedRequests();
+
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_REQUIRE(reply->starts_with("T05thread:"));
+  auto halted_thread = ThreadIDFromStopReply(*reply);
+  BOOST_TEST(halted_thread != second_thread);
+
+  BOOST_TEST(TotalIsStoppedRequests(halted_thread) == 0);
+
+  // The break notification for the halt must not produce a second reply,
+  // either immediately or once GDB resumes.
+  ContinueAndExpectNoReply();
+}
+
+//! A single step is reported via the single step notification without
+//! interrogating other threads.
+//!
+//! The notification sequence for a single step is modeled rather than
+//! observed (see MockXBDMServer::CompletePendingSingleSteps).
+BRIDGE_TEST_CASE(StepReportsSteppedThreadWithoutPolling) {
+  server->AddThread("first");
+  auto second_thread = server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  BOOST_REQUIRE(
+      server->SimulateExecutionBreakpoint(kBreakAddress, second_thread));
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_REQUIRE(*reply == StopReplyForThread(second_thread));
+  ResetIsStoppedRequests();
+
+  char step_command[32];
+  snprintf(step_command, sizeof(step_command), "vCont;s:%x", second_thread);
+  BOOST_REQUIRE(gdb.Send(step_command));
+  reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(*reply == StopReplyForThread(second_thread));
+  BOOST_TEST(TotalIsStoppedRequests(second_thread) == 0);
+
+  auto extra_reply = gdb.Receive(kQuietPeriod);
+  BOOST_TEST(!extra_reply.has_value(),
+             "Unexpected reply " << extra_reply.value_or(""));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
