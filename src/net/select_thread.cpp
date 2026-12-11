@@ -190,11 +190,32 @@ void SelectThread::ApplyAndEraseIf(
       }
     }
 
-    if (!entries_to_remove.empty()) {
+    if (entries_to_remove.empty()) {
+      return;
+    }
+
+    std::list<std::function<void()>> callbacks;
+    {
       const std::lock_guard lock(selectables_lock_);
       std::erase_if(selectables_, [&entries_to_remove](const auto& item) {
         return !item || entries_to_remove.count(item);
       });
+
+      for (const auto& entry : entries_to_remove) {
+        auto it = close_callbacks_.find(entry);
+        if (it != close_callbacks_.end()) {
+          callbacks.emplace_back(std::move(it->second));
+          close_callbacks_.erase(it);
+        }
+      }
+    }
+
+    // Invoke callbacks without holding selectables_lock_ so they may safely
+    // acquire their own locks or call back into this SelectThread.
+    for (auto& callback : callbacks) {
+      if (callback) {
+        callback();
+      }
     }
   }
 }

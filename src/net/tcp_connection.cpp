@@ -92,9 +92,21 @@ bool TCPConnection::Process(const fd_set& read_fds, const fd_set& write_fds,
 
   if (FD_ISSET(socket_, &write_fds)) {
     DoSend();
-    if (close_after_flush_ && write_buffer_.empty()) {
+    if (socket_ < 0) {
+      // DoSend failed and closed the connection.
+      return false;
+    }
+
+    bool close_now;
+    {
+      const std::lock_guard write_lock(write_lock_);
+      close_now = close_after_flush_ && write_buffer_.empty();
+      if (close_now) {
+        close_after_flush_ = false;
+      }
+    }
+    if (close_now) {
       Close();
-      close_after_flush_ = false;
       return false;
     }
   }
@@ -189,12 +201,17 @@ std::vector<uint8_t>::iterator TCPConnection::FirstIndexOf(
 }
 
 void TCPConnection::FlushAndClose() {
-  const std::lock_guard write_lock(write_lock_);
-
-  if (write_buffer_.empty()) {
-    Close();
-    return;
+  // Lock order must match Select()/DoSend(): socket_lock_ before write_lock_.
+  // Close() acquires socket_lock_, so taking write_lock_ first would deadlock
+  // against the SelectThread.
+  const std::lock_guard socket_lock(socket_lock_);
+  {
+    const std::lock_guard write_lock(write_lock_);
+    if (!write_buffer_.empty()) {
+      close_after_flush_ = true;
+      return;
+    }
   }
 
-  close_after_flush_ = true;
+  Close();
 }
