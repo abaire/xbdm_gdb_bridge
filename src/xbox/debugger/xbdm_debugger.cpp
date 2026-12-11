@@ -2,6 +2,8 @@
 
 #include <capstone/capstone.h>
 
+#include <chrono>
+
 #include "debugger_expression_parser.h"
 #include "notification/xbdm_notification.h"
 #include "util/logging.h"
@@ -339,6 +341,15 @@ void XBDMDebugger::ResolveActiveThreadIfNeeded() {
   }
   active_thread_unresolved_ = false;
   ++active_thread_generation_;
+  active_thread_condition_variable_.notify_all();
+}
+
+bool XBDMDebugger::WaitForActiveThreadResolution(
+    uint32_t max_wait_milliseconds) {
+  std::unique_lock lock(threads_lock_);
+  return active_thread_condition_variable_.wait_for(
+      lock, std::chrono::milliseconds(max_wait_milliseconds),
+      [this] { return !active_thread_unresolved_; });
 }
 
 std::optional<uint32_t> XBDMDebugger::AnyThreadID() {
@@ -413,6 +424,7 @@ bool XBDMDebugger::SetActiveThread(uint32_t thread_id) {
   // An explicit assignment supersedes any pending lazy resolution.
   active_thread_unresolved_ = false;
   ++active_thread_generation_;
+  active_thread_condition_variable_.notify_all();
 
   for (auto& thread : threads_) {
     if (thread->thread_id == thread_id) {
@@ -635,6 +647,7 @@ void XBDMDebugger::OnExecutionStateChanged(
     const std::lock_guard lock(threads_lock_);
     active_thread_unresolved_ = msg->state == ExecutionState::S_STOPPED;
     ++active_thread_generation_;
+    active_thread_condition_variable_.notify_all();
   }
 
   {
@@ -672,10 +685,12 @@ void XBDMDebugger::OnBreakpoint(
     return;
   }
 
-  SetActiveThread(thread->thread_id);
   thread->last_known_address = msg->address;
   // TODO: Set the stop reason from the notification content.
   thread->FetchStopReasonSync(*context_);
+  // The stop reason is fetched before the thread is made active so that
+  // waiters (e.g., HaltAll) observe its current stop state.
+  SetActiveThread(thread->thread_id);
 
   // Threads created with StopOn CreateThread will be started in a suspended
   // state and should be resumed here.
@@ -727,10 +742,12 @@ void XBDMDebugger::OnWatchpoint(
     return;
   }
 
-  SetActiveThread(thread->thread_id);
   thread->last_known_address = msg->address;
   // TODO: Set the stop reason from the notification content.
   thread->FetchStopReasonSync(*context_);
+  // The stop reason is fetched before the thread is made active so that
+  // waiters (e.g., HaltAll) observe its current stop state.
+  SetActiveThread(thread->thread_id);
 
   std::optional<BreakpointType> breakpoint_type;
   switch (msg->type) {
@@ -792,10 +809,12 @@ void XBDMDebugger::OnSingleStep(
     return;
   }
 
-  SetActiveThread(thread->thread_id);
   thread->last_known_address = msg->address;
   // TODO: Set the stop reason from the notification content.
   thread->FetchStopReasonSync(*context_);
+  // The stop reason is fetched before the thread is made active so that
+  // waiters (e.g., HaltAll) observe its current stop state.
+  SetActiveThread(thread->thread_id);
 
   PerformAfterStopActions(thread);
 }
@@ -811,10 +830,12 @@ void XBDMDebugger::OnException(
     return;
   }
 
-  SetActiveThread(thread->thread_id);
   thread->last_known_address = msg->address;
   // TODO: Set the stop reason from the notification content.
   thread->FetchStopReasonSync(*context_);
+  // The stop reason is fetched before the thread is made active so that
+  // waiters (e.g., HaltAll) observe its current stop state.
+  SetActiveThread(thread->thread_id);
 
   PerformAfterStopActions(thread);
 }
@@ -1355,6 +1376,10 @@ bool XBDMDebugger::HaltAll(uint32_t optimistic_max_wait) {
     return true;
   }
 
+  // If the target is already stopped, the halt will not produce any
+  // notifications.
+  const bool was_stopped = CurrentKnownState() == S_STOPPED;
+
   {
     auto request = std::make_shared<::Halt>();
     context_->SendCommandSync(request);
@@ -1371,7 +1396,18 @@ bool XBDMDebugger::HaltAll(uint32_t optimistic_max_wait) {
     return false;
   }
 
-  auto active_thread = GetFirstStoppedThread();
+  // Halting a running target produces an "execution stopped" notification
+  // followed by a "break" notification for the halted thread, which sets the
+  // active thread. Wait briefly for it rather than polling every thread.
+  std::shared_ptr<Thread> active_thread;
+  if (!was_stopped && WaitForActiveThreadResolution(
+                          kHaltAllThreadNotificationGracePeriodMilliseconds)) {
+    active_thread = ActiveThread();
+  }
+
+  if (!active_thread) {
+    active_thread = GetFirstStoppedThread();
+  }
   if (!active_thread) {
     LOG_DEBUGGER(warning) << "No threads stopped after HaltAll";
     active_thread = threads.front();

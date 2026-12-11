@@ -46,9 +46,16 @@ struct GDBBridgeFixture {
   //! Counts "isstopped" requests per thread since the last call to
   //! ResetIsStoppedRequests.
   uint32_t IsStoppedRequests(uint32_t thread_id);
+  //! Counts "isstopped" requests for every thread other than
+  //! `excluded_thread_id`.
+  uint32_t TotalIsStoppedRequests(uint32_t excluded_thread_id = 0);
   void ResetIsStoppedRequests();
 
   static std::string StopReplyForThread(uint32_t thread_id);
+
+  //! Waits until notifications posted by the mock so far have been processed
+  //! by every handler, including any requests the handlers make.
+  void AwaitNotificationProcessing();
 
   std::unique_ptr<MockXBDMServer> server;
   std::shared_ptr<GDBXBOXInterface> interface;
@@ -56,12 +63,19 @@ struct GDBBridgeFixture {
 
  private:
   bool AwaitState(ExecutionState state, uint32_t max_wait_milliseconds = 10000);
+  bool AwaitStartupComplete(uint32_t max_wait_milliseconds = 1000);
 
   std::mutex execution_state_mutex_;
   std::condition_variable execution_state_condition_variable_;
 
   std::mutex isstopped_mutex_;
   std::map<uint32_t, uint32_t> isstopped_requests_;
+
+  int notification_handler_id_{0};
+  std::mutex sentinel_mutex_;
+  std::condition_variable sentinel_condition_variable_;
+  uint32_t sentinels_sent_{0};
+  uint32_t sentinels_received_{0};
 };
 
 }  // namespace xbdm_gdb_bridge::testing

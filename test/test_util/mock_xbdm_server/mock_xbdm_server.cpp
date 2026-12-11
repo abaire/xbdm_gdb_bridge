@@ -28,6 +28,8 @@ constexpr const char kTagMockServer[] = "MockXBDM";
   LOG_TAGGED(lvl, xbdm_gdb_bridge::testing::kTagMockServer)
 
 static constexpr auto kDefaultNotificationDelay = 5ms;
+//! x86 EFLAGS trap flag, which causes a single step when set.
+static constexpr uint32_t kTrapFlag = 0x100;
 
 namespace {
 
@@ -389,6 +391,7 @@ bool MockXBDMServer::ProcessCommand(ClientTransport& client,
   HANDLE("notifyat", NotifyAt)
   HANDLE("reboot", Reboot)
   HANDLE("resume", Resume)
+  HANDLE("setcontext", SetContext)
   HANDLE("setmem", SetMem)
   HANDLE("stop", Stop)
   HANDLE("stopon", StopOn)
@@ -829,8 +832,88 @@ bool MockXBDMServer::HandleGo(ClientTransport& client, const std::string&) {
     if (state_.IsStartingUp()) {
       task_queue_->Post([this]() { AdvancePhase(); });
     }
+    task_queue_->Post([this]() { CompletePendingSingleSteps(); });
   }
 
+  return true;
+}
+
+void MockXBDMServer::CompletePendingSingleSteps() {
+  // Modeled rather than observed: a thread continued with the trap flag set
+  // stops after one instruction, producing "execution stopped" followed by a
+  // "singlestep" notification, and reports a "singlestep" stop reason via
+  // "isstopped".
+  std::lock_guard lock(state_mutex_);
+  std::vector<SimulatedThread*> stepped;
+  for (auto& [id, thread] : state_.threads) {
+    // Threads that have not been continued remain stopped.
+    if (!thread.single_step_pending || thread.stopped) {
+      continue;
+    }
+    thread.single_step_pending = false;
+    thread.stopped = true;
+    thread.stop_reason = "singlestep";
+    if (thread.eflags.has_value()) {
+      *thread.eflags &= ~kTrapFlag;
+    }
+    stepped.push_back(&thread);
+  }
+
+  if (stepped.empty()) {
+    return;
+  }
+
+  SetExecutionState(S_STOPPED);
+  for (auto* thread : stepped) {
+    std::stringstream notification;
+    notification << "singlestep addr=0x" << std::hex << thread->eip.value_or(0)
+                 << " thread=" << std::dec << thread->id << " stop\r\n";
+    PostNotification(notification.str());
+  }
+}
+
+bool MockXBDMServer::HandleSetContext(ClientTransport& client,
+                                      const std::string& parameters) {
+  RDCPMapResponse params(parameters);
+  auto thread_id = params.GetOptionalDWORD("thread");
+  if (!thread_id.has_value()) {
+    SendResponse(client, ERR_UNEXPECTED, "Missing thread");
+    return true;
+  }
+
+  std::lock_guard lock(state_mutex_);
+  auto entry = state_.threads.find(thread_id.value());
+  if (entry == state_.threads.end()) {
+    SendResponse(client, ERR_NO_SUCH_THREAD);
+    return true;
+  }
+
+  auto& thread = entry->second;
+  static const std::pair<const char*, const char*> kRegisters[] = {
+      {"Ebp", "ebp"},
+      {"Esp", "esp"},
+      {"Eip", "eip"},
+      {"EFlags", "eflags"},
+      {"Eax", "eax"},
+      {"Ebx", "ebx"},
+      {"Ecx", "ecx"},
+      {"Edx", "edx"},
+      {"Edi", "edi"},
+      {"Esi", "esi"},
+      {"Cr0NpxState", "cr0_npx_state"}};
+  for (const auto& [key, reg] : kRegisters) {
+    auto value = params.GetOptionalDWORD(key);
+    if (value.has_value()) {
+      thread.SetRegister(reg, static_cast<uint32_t>(*value));
+    }
+  }
+
+  // The trap flag is only honored when set explicitly, as some simulated
+  // threads report every EFLAGS bit as set.
+  auto eflags = params.GetOptionalDWORD("EFlags");
+  thread.single_step_pending = eflags.has_value() && (*eflags & kTrapFlag);
+
+  SendResponse(client, OK);
   return true;
 }
 

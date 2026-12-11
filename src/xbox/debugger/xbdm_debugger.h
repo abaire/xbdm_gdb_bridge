@@ -36,6 +36,10 @@ struct NotificationException;
 class XBDMDebugger {
  public:
   static constexpr uint32_t kDefaultHaltAllMaxWaitMilliseconds = 250;
+  //! How long HaltAll waits after the target stops for a thread-specific
+  //! notification to identify the halted thread before polling every thread.
+  static constexpr uint32_t kHaltAllThreadNotificationGracePeriodMilliseconds =
+      100;
   static constexpr uint32_t kAttachSafeStateMaxWaitMilliseconds = 250;
 
   enum class BreakpointType {
@@ -240,6 +244,10 @@ class XBDMDebugger {
   //! set the active thread, polls the known threads to find a stopped one.
   void ResolveActiveThreadIfNeeded();
 
+  //! Waits up to the given time for the active thread to be resolved after a
+  //! stop (e.g., by a break notification). Returns true if it was resolved.
+  bool WaitForActiveThreadResolution(uint32_t max_wait_milliseconds);
+
  private:
   bool is_attached_{false};
   std::shared_ptr<XBDMContext> context_;
@@ -257,6 +265,8 @@ class XBDMDebugger {
   uint32_t active_thread_generation_{0};
 
   mutable std::recursive_mutex threads_lock_;
+  //! Notified whenever the active thread or its resolution state changes.
+  std::condition_variable_any active_thread_condition_variable_;
   std::list<std::shared_ptr<Thread>> threads_;
 
   mutable std::recursive_mutex modules_lock_;

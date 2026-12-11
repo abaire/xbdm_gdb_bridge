@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include "configure_test.h"
 #include "net/select_thread.h"
@@ -654,6 +655,16 @@ struct ActiveThreadResolutionFixture : XBDMDebuggerFixture {
         });
   }
 
+  //! Waits for the simulated title to finish creating its initial threads, so
+  //! that threads added afterward are not subject to thread creation events.
+  void AwaitStartupComplete() {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (server->IsStartingUp()) {
+      BOOST_REQUIRE(std::chrono::steady_clock::now() < deadline);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
   bool AwaitBreakpointNotifications(uint32_t count) {
     std::unique_lock lock(state_->mutex);
     return state_->condition_variable.wait_for(
@@ -674,11 +685,13 @@ struct ActiveThreadResolutionFixture : XBDMDebuggerFixture {
     return it == state_->isstopped_requests.end() ? 0 : it->second;
   }
 
-  uint32_t TotalIsStoppedRequests() {
+  uint32_t TotalIsStoppedRequests(uint32_t excluded_thread_id = 0) {
     const std::lock_guard lock(state_->mutex);
     uint32_t ret = 0;
-    for (auto& [_, count] : state_->isstopped_requests) {
-      ret += count;
+    for (auto& [thread_id, count] : state_->isstopped_requests) {
+      if (thread_id != excluded_thread_id) {
+        ret += count;
+      }
     }
     return ret;
   }
@@ -769,6 +782,53 @@ DEBUGGER_TEST_CASE(StopCommandResolvesActiveThreadOnceWithoutStoppedThreads) {
 
   BOOST_TEST((debugger->ActiveThreadID() == previous));
   BOOST_TEST(TotalIsStoppedRequests() == requests);
+}
+
+DEBUGGER_TEST_CASE(HaltAllUsesBreakNotificationWithoutPolling) {
+  Bootup();
+  AwaitStartupComplete();
+  server->AddThread("first_thread");
+  uint32_t second_thread = server->AddThread("second_thread");
+  ConnectAndObserve();
+
+  // Make a thread that will not be halted the active thread, so that any
+  // polling would interrogate it.
+  BOOST_REQUIRE(debugger->SetActiveThread(second_thread));
+
+  BOOST_REQUIRE(debugger->HaltAll());
+  // HaltAll may return while the break notification is still being processed.
+  BOOST_REQUIRE(AwaitBreakpointNotifications(1));
+  AwaitQuiescence();
+
+  // The break notification that follows the halt identifies the halted
+  // thread, so other threads should not have been interrogated.
+  auto active_thread = debugger->ActiveThread();
+  BOOST_REQUIRE(active_thread);
+  BOOST_TEST(active_thread->thread_id != second_thread);
+  BOOST_TEST(active_thread->stopped);
+  BOOST_TEST(TotalIsStoppedRequests(active_thread->thread_id) == 0);
+}
+
+DEBUGGER_TEST_CASE(HaltAllWhileStoppedFindsStoppedThread) {
+  Bootup();
+  AwaitStartupComplete();
+  server->AddThread("first_thread");
+  uint32_t second_thread = server->AddThread("second_thread");
+  ConnectAndObserve();
+
+  // A stop without a thread notification leaves the active thread unresolved;
+  // halting a stopped target produces no notifications at all.
+  BOOST_REQUIRE(
+      server->SimulateStopWithoutThreadNotification(second_thread, "debugstr"));
+  BOOST_REQUIRE(AwaitStoppedNotifications(1));
+  AwaitQuiescence();
+
+  BOOST_REQUIRE(debugger->HaltAll());
+  AwaitQuiescence();
+
+  auto active_thread_id = debugger->ActiveThreadID();
+  BOOST_REQUIRE(active_thread_id.has_value());
+  BOOST_TEST(*active_thread_id == second_thread);
 }
 
 DEBUGGER_TEST_CASE(ExplicitSetActiveThreadSupersedesLazyResolution) {
