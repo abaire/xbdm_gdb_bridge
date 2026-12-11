@@ -1,6 +1,7 @@
 #include "gdb_transport.h"
 
 #include <boost/log/trivial.hpp>
+#include <memory>
 #include <utility>
 
 #include "configure.h"
@@ -110,7 +111,7 @@ void GDBTransport::ProcessUnescapedReadBuffer() {
         continue;
       }
 
-      long bytes_consumed = packet.Parse(it.base(), it_end - it);
+      long bytes_consumed = packet.Parse(std::to_address(it), it_end - it);
       if (!bytes_consumed) {
         break;
       }

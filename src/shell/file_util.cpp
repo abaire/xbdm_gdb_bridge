@@ -533,7 +533,15 @@ bool UploadDirectory(XBOXInterface& interface, const std::string& local_path,
 
   std::string full_remote_path = EnsureTrailingBackslash(safe_remote_path);
   if (!contents_only) {
-    full_remote_path += std::filesystem::path(local_path).filename();
+    // Normalize the path so that inputs with a trailing separator (e.g.,
+    // "dir/") or relative components (e.g., ".") still resolve to the name of
+    // the directory itself rather than an empty string or ".".
+    auto normalized_local_path =
+        std::filesystem::absolute(local_path).lexically_normal();
+    if (!normalized_local_path.has_filename()) {
+      normalized_local_path = normalized_local_path.parent_path();
+    }
+    full_remote_path += normalized_local_path.filename().string();
     full_remote_path = EnsureTrailingBackslash(full_remote_path);
   }
 
