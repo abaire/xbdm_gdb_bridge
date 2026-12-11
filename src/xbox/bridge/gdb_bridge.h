@@ -2,9 +2,13 @@
 #define XBDM_GDB_BRIDGE_GDB_BRIDGE_H
 
 #include <atomic>
+#include <boost/asio/thread_pool.hpp>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <vector>
 
 class GDBPacket;
@@ -19,7 +23,7 @@ class XBDMContext;
 class XBDMDebugger;
 class XBDMNotification;
 
-class GDBBridge {
+class GDBBridge : public std::enable_shared_from_this<GDBBridge> {
  public:
   enum BreakpointType {
     BP_INVALID = -1,
@@ -31,8 +35,21 @@ class GDBBridge {
   };
 
  public:
-  explicit GDBBridge(std::shared_ptr<XBDMContext> xbdm_context,
-                     std::shared_ptr<XBDMDebugger> debugger);
+  //! How long to wait after an S_STOPPED notification for a thread-specific
+  //! notification (break, watchpoint, etc...) before falling back to
+  //! interrogating the debugger for the stopped thread.
+  static constexpr std::chrono::milliseconds kStopPacketGracePeriod{100};
+
+ public:
+  //! Constructs a new bridge.
+  //!
+  //! \param executor - Executor used to run deferred tasks. If null, stop
+  //!                   packets for S_STOPPED notifications are sent
+  //!                   immediately rather than after kStopPacketGracePeriod.
+  explicit GDBBridge(
+      std::shared_ptr<XBDMContext> xbdm_context,
+      std::shared_ptr<XBDMDebugger> debugger,
+      std::shared_ptr<boost::asio::thread_pool> executor = nullptr);
 
   void Stop();
 
@@ -108,10 +125,21 @@ class GDBBridge {
 
   void MarkWaitingForStopPacket();
 
+  //! Sends a stop packet for the debugger's active thread if GDB is still
+  //! waiting on one after a stop with the given generation.
+  void SendFallbackStopPacket(uint32_t stop_generation);
+
+  //! Sends a stop packet for the given thread if GDB is waiting on one and (if
+  //! given) no stop packet has been sent since stop_generation.
+  void SendStopPacketIfWaiting(
+      const std::shared_ptr<Thread>& thread,
+      std::optional<uint32_t> stop_generation = std::nullopt);
+
  private:
   std::shared_ptr<GDBTransport> gdb_;
   std::shared_ptr<XBDMDebugger> debugger_;
   std::shared_ptr<XBDMContext> xbdm_;
+  std::shared_ptr<boost::asio::thread_pool> executor_;
 
   std::map<char, int> thread_id_for_command_;
 
@@ -121,6 +149,13 @@ class GDBBridge {
 
   bool send_thread_events_{false};
   std::atomic<bool> waiting_on_stop_packet_{false};
+  //! Incremented on every S_STOPPED notification, whenever a stop packet is
+  //! sent or awaited, and when the bridge is stopped, invalidating any pending
+  //! fallback stop packet.
+  std::atomic<uint32_t> stop_generation_{0};
+  //! Serializes sending of stop packets in response to notifications, which
+  //! may originate on the notification thread or the executor.
+  std::mutex stop_packet_lock_;
 };
 
 #endif  // XBDM_GDB_BRIDGE_GDB_BRIDGE_H

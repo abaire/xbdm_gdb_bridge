@@ -1,9 +1,14 @@
 #include <boost/test/unit_test.hpp>
 #include <chrono>
+#include <condition_variable>
+#include <map>
 #include <memory>
+#include <mutex>
 
 #include "configure_test.h"
 #include "net/select_thread.h"
+#include "notification/xbdm_notification.h"
+#include "rdcp/rdcp_response_processors.h"
 #include "test_util/mock_xbdm_server/mock_xbdm_server.h"
 #include "xbdm_debugger_fixture.h"
 #include "xbox/debugger/xbdm_debugger.h"
@@ -593,6 +598,166 @@ DEBUGGER_TEST_CASE(GuessBackTraceCorrectlyResolvesMidChainConflicts) {
   BOOST_CHECK_EQUAL(frames[1].is_suspicious, true);
   BOOST_CHECK_EQUAL(frames[2].address, next_is_a_ret_addr);
   BOOST_CHECK_EQUAL(frames[2].is_suspicious, false);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// ActiveThreadResolutionTests
+// ============================================================================
+
+namespace {
+
+//! Observes notifications after the debugger has processed them and counts
+//! "isstopped" requests per thread.
+struct ActiveThreadResolutionFixture : XBDMDebuggerFixture {
+  ~ActiveThreadResolutionFixture() {
+    if (notification_handler_id_) {
+      context_->UnregisterNotificationHandler(notification_handler_id_);
+    }
+  }
+
+  //! Connects the debugger and begins observing. Must be called after the
+  //! debugger has attached so that the observer runs after the debugger's own
+  //! notification handler.
+  void ConnectAndObserve() {
+    Connect();
+    AwaitQuiescence();
+
+    notification_handler_id_ = context_->RegisterNotificationHandler(
+        [this](const std::shared_ptr<XBDMNotification>& notification,
+               XBDMContext&) {
+          const std::lock_guard lock(mutex_);
+          if (notification->Type() == NT_BREAKPOINT) {
+            ++breakpoint_notifications_;
+          } else if (notification->Type() == NT_EXECUTION_STATE_CHANGED) {
+            auto msg =
+                std::dynamic_pointer_cast<NotificationExecutionStateChanged>(
+                    notification);
+            if (msg->state == S_STOPPED) {
+              ++stopped_notifications_;
+            }
+          }
+          condition_variable_.notify_all();
+        });
+
+    server->SetAfterCommandHandler("isstopped", [this](const std::string& p) {
+      RDCPMapResponse params(p);
+      auto thread_id = params.GetOptionalDWORD("thread");
+      if (thread_id.has_value()) {
+        const std::lock_guard lock(mutex_);
+        ++isstopped_requests_[*thread_id];
+      }
+    });
+  }
+
+  bool AwaitBreakpointNotifications(uint32_t count) {
+    std::unique_lock lock(mutex_);
+    return condition_variable_.wait_for(lock, std::chrono::seconds(5), [&]() {
+      return breakpoint_notifications_ >= count;
+    });
+  }
+
+  bool AwaitStoppedNotifications(uint32_t count) {
+    std::unique_lock lock(mutex_);
+    return condition_variable_.wait_for(lock, std::chrono::seconds(5), [&]() {
+      return stopped_notifications_ >= count;
+    });
+  }
+
+  uint32_t IsStoppedRequests(uint32_t thread_id) {
+    const std::lock_guard lock(mutex_);
+    auto it = isstopped_requests_.find(thread_id);
+    return it == isstopped_requests_.end() ? 0 : it->second;
+  }
+
+  uint32_t TotalIsStoppedRequests() {
+    const std::lock_guard lock(mutex_);
+    uint32_t ret = 0;
+    for (auto& [_, count] : isstopped_requests_) {
+      ret += count;
+    }
+    return ret;
+  }
+
+  void StopTarget() {
+    auto stop = std::make_shared<Stop>();
+    context_->SendCommandSync(stop);
+    BOOST_REQUIRE(stop->IsOK());
+    BOOST_REQUIRE(AwaitStoppedNotifications(1));
+  }
+
+ private:
+  int notification_handler_id_{0};
+  std::mutex mutex_;
+  std::condition_variable condition_variable_;
+  uint32_t breakpoint_notifications_{0};
+  uint32_t stopped_notifications_{0};
+  std::map<uint32_t, uint32_t> isstopped_requests_;
+};
+
+}  // namespace
+
+BOOST_FIXTURE_TEST_SUITE(ActiveThreadResolutionTests,
+                         ActiveThreadResolutionFixture)
+
+DEBUGGER_TEST_CASE(BreakNotificationSetsActiveThreadWithoutPolling) {
+  Bootup();
+  uint32_t first_thread = server->AddThread("first_thread", 0x80001000);
+  uint32_t second_thread = server->AddThread("second_thread", 0x80002000);
+  ConnectAndObserve();
+
+  BOOST_REQUIRE(server->SimulateExecutionBreakpoint(0x80002000, second_thread));
+  BOOST_REQUIRE(AwaitStoppedNotifications(1));
+  BOOST_REQUIRE(AwaitBreakpointNotifications(1));
+
+  auto active_thread_id = debugger->ActiveThreadID();
+  BOOST_REQUIRE(active_thread_id.has_value());
+  BOOST_TEST(*active_thread_id == second_thread);
+
+  // The breakpoint notification identifies the thread, so no other threads
+  // should have been interrogated.
+  BOOST_TEST(IsStoppedRequests(first_thread) == 0);
+}
+
+DEBUGGER_TEST_CASE(StopWithoutBreakResolvesActiveThreadLazily) {
+  Bootup();
+  server->AddThread("test_thread");
+  ConnectAndObserve();
+
+  StopTarget();
+  AwaitQuiescence();
+
+  BOOST_TEST(TotalIsStoppedRequests() == 0);
+
+  // The mock "stop" command stops every thread, so any of them is acceptable.
+  auto active_thread = debugger->ActiveThread();
+  BOOST_REQUIRE(active_thread);
+  BOOST_TEST(active_thread->stopped);
+  BOOST_TEST(IsStoppedRequests(active_thread->thread_id) > 0);
+
+  // Subsequent accesses should not repeat the lookup.
+  auto requests = TotalIsStoppedRequests();
+  auto again = debugger->ActiveThread();
+  BOOST_TEST(again == active_thread);
+  BOOST_TEST(TotalIsStoppedRequests() == requests);
+}
+
+DEBUGGER_TEST_CASE(ExplicitSetActiveThreadSupersedesLazyResolution) {
+  Bootup();
+  server->AddThread("first_thread");
+  uint32_t second_thread = server->AddThread("second_thread");
+  ConnectAndObserve();
+
+  StopTarget();
+  AwaitQuiescence();
+
+  BOOST_REQUIRE(debugger->SetActiveThread(second_thread));
+
+  auto active_thread_id = debugger->ActiveThreadID();
+  BOOST_REQUIRE(active_thread_id.has_value());
+  BOOST_TEST(*active_thread_id == second_thread);
+  BOOST_TEST(TotalIsStoppedRequests() == 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

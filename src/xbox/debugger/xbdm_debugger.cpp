@@ -298,11 +298,47 @@ std::optional<uint32_t> XBDMDebugger::ActiveThreadID() {
 }
 
 std::shared_ptr<Thread> XBDMDebugger::ActiveThread() {
+  ResolveActiveThreadIfNeeded();
+
   const std::lock_guard lock(threads_lock_);
   if (!active_thread_id_) {
     return nullptr;
   }
   return GetThread(*active_thread_id_);
+}
+
+void XBDMDebugger::ResolveActiveThreadIfNeeded() {
+  uint32_t generation;
+  {
+    const std::lock_guard lock(threads_lock_);
+    if (!active_thread_unresolved_) {
+      return;
+    }
+    generation = active_thread_generation_;
+  }
+
+  // GetFirstStoppedThread performs synchronous requests to the target and must
+  // not be called with threads_lock_ held.
+  auto stopped_thread = GetFirstStoppedThread();
+
+  const std::lock_guard lock(threads_lock_);
+  if (generation != active_thread_generation_) {
+    // The active thread was set explicitly (e.g., by a break notification) or a
+    // new stop occurred while the lookup was in flight.
+    return;
+  }
+
+  // If no stopped thread was found, retain the previous active thread.
+  if (stopped_thread) {
+    for (auto& thread : threads_) {
+      if (thread->thread_id == stopped_thread->thread_id) {
+        active_thread_id_ = stopped_thread->thread_id;
+        break;
+      }
+    }
+  }
+  active_thread_unresolved_ = false;
+  ++active_thread_generation_;
 }
 
 std::optional<uint32_t> XBDMDebugger::AnyThreadID() {
@@ -350,8 +386,10 @@ std::shared_ptr<Thread> XBDMDebugger::GetFirstStoppedThread() {
     active_thread_id = active_thread_id_;
   }
 
-  // Prefer the active active_thread if it's still stopped.
-  std::shared_ptr<Thread> active_thread = ActiveThread();
+  // Prefer the active thread if it's still stopped. Note that this must not
+  // call ActiveThread() as that may resolve the active thread via this method.
+  std::shared_ptr<Thread> active_thread =
+      active_thread_id ? GetThread(*active_thread_id) : nullptr;
   if (active_thread && active_thread->FetchStopReasonSync(*context_) &&
       active_thread->stopped) {
     return active_thread;
@@ -372,6 +410,10 @@ std::shared_ptr<Thread> XBDMDebugger::GetFirstStoppedThread() {
 
 bool XBDMDebugger::SetActiveThread(uint32_t thread_id) {
   const std::lock_guard lock(threads_lock_);
+  // An explicit assignment supersedes any pending lazy resolution.
+  active_thread_unresolved_ = false;
+  ++active_thread_generation_;
+
   for (auto& thread : threads_) {
     if (thread->thread_id == thread_id) {
       active_thread_id_ = thread_id;
@@ -582,6 +624,20 @@ void XBDMDebugger::OnExecutionStateChanged(
   LOG_DEBUGGER(info) << "XBDMNotif: State changed: " << *msg;
 
   {
+    // Determining the stopped thread requires polling every known thread. In
+    // the common case a thread-specific notification (break, watchpoint, etc.)
+    // will immediately follow the state change and set the active thread
+    // directly, so the lookup is deferred until something actually needs the
+    // active thread (see ResolveActiveThreadIfNeeded).
+    //
+    // This is done before publishing the new state so that a waiter (e.g.,
+    // HaltAll) that explicitly sets the active thread is not overridden.
+    const std::lock_guard lock(threads_lock_);
+    active_thread_unresolved_ = msg->state == ExecutionState::S_STOPPED;
+    ++active_thread_generation_;
+  }
+
+  {
     const std::lock_guard lock(state_lock_);
     state_ = msg->state;
     if (state_ == ExecutionState::S_REBOOTING) {
@@ -591,7 +647,7 @@ void XBDMDebugger::OnExecutionStateChanged(
       breakpoints_.clear();
     }
   }
-  if (state_ == ExecutionState::S_STOPPED) {
+  if (msg->state == ExecutionState::S_STOPPED) {
     std::vector<uint32_t> breakpoints_to_restore;
     {
       std::lock_guard lock(breakpoints_lock_);
@@ -601,10 +657,6 @@ void XBDMDebugger::OnExecutionStateChanged(
       RestoreBreakpoints(breakpoints_to_restore, false);
     }
 
-    auto stopped_thread = GetFirstStoppedThread();
-    if (stopped_thread) {
-      SetActiveThread(stopped_thread->thread_id);
-    }
     FetchMemoryMap();
   }
   state_condition_variable_.notify_all();
