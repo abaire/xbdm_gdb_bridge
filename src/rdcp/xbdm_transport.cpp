@@ -61,6 +61,13 @@ void XBDMTransport::SetConnected() {
 
 void XBDMTransport::Send(const std::shared_ptr<RDCPRequest>& request) {
   const std::lock_guard lock(request_queue_lock_);
+  // Close() marks the transport as shut down before abandoning queued
+  // requests under request_queue_lock_, so a request is either abandoned here
+  // or queued in time to be abandoned by Close().
+  if (IsShutdown()) {
+    request->Abandon();
+    return;
+  }
   request_queue_.push_back(request);
 
   WriteNextRequest();

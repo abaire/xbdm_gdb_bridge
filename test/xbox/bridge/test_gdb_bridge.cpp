@@ -22,7 +22,7 @@ BRIDGE_TEST_CASE(ConnectReportsHaltedThread) {
   server->AddThread("thread");
   ConnectGDB();
 
-  auto reply = gdb.Request("?", kReplyTimeout);
+  auto reply = gdb.Request("?", kConnectReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(reply->starts_with("T05thread:"));
 }
@@ -31,7 +31,7 @@ BRIDGE_TEST_CASE(ConnectReportsHaltedThread) {
 BRIDGE_TEST_CASE(ContinueSendsNoStopReplyWhileRunning) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
 
   ContinueAndExpectNoReply();
 }
@@ -40,7 +40,7 @@ BRIDGE_TEST_CASE(ContinueSendsNoStopReplyWhileRunning) {
 BRIDGE_TEST_CASE(InterruptReportsStop) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   ContinueAndExpectNoReply();
 
   BOOST_REQUIRE(gdb.SendInterrupt());
@@ -55,7 +55,7 @@ BRIDGE_TEST_CASE(BreakpointReportsBreakingThreadWithoutPolling) {
   auto first_thread = server->AddThread("first");
   auto second_thread = server->AddThread("second");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   ContinueAndExpectNoReply();
   ResetIsStoppedRequests();
 
@@ -79,7 +79,7 @@ BRIDGE_TEST_CASE(ResumeAfterBreakpointSendsNoStaleStopReply) {
   server->AddThread("first");
   auto second_thread = server->AddThread("second");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   ContinueAndExpectNoReply();
 
   BOOST_REQUIRE(
@@ -100,7 +100,7 @@ BRIDGE_TEST_CASE(StopWithoutThreadNotificationFallsBackAfterGracePeriod) {
   server->AddThread("first");
   auto second_thread = server->AddThread("second");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   ContinueAndExpectNoReply();
 
   auto start = std::chrono::steady_clock::now();

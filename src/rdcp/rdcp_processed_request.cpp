@@ -15,22 +15,30 @@ void RDCPProcessedRequest::Complete(
 
   ProcessResponse(response);
 
-  completed_.notify_all();
+  MarkCompleted();
 }
 
 void RDCPProcessedRequest::Abandon() {
   status = StatusCode::ERR_ABANDONED;
-  completed_.notify_all();
+  MarkCompleted();
+}
+
+void RDCPProcessedRequest::MarkCompleted() {
+  {
+    const std::lock_guard lock(mutex_);
+    completed_ = true;
+  }
+  completed_condition_.notify_all();
 }
 
 void RDCPProcessedRequest::WaitUntilCompleted() {
-  std::unique_lock<std::mutex> lock(mutex_);
-  completed_.wait(lock);
+  std::unique_lock lock(mutex_);
+  completed_condition_.wait(lock, [this]() { return completed_; });
 }
 
 bool RDCPProcessedRequest::WaitUntilCompleted(int max_wait_milliseconds) {
-  std::unique_lock<std::mutex> lock(mutex_);
-  auto result = completed_.wait_for(
-      lock, std::chrono::milliseconds(max_wait_milliseconds));
-  return result == std::cv_status::no_timeout;
+  std::unique_lock lock(mutex_);
+  return completed_condition_.wait_for(
+      lock, std::chrono::milliseconds(max_wait_milliseconds),
+      [this]() { return completed_; });
 }

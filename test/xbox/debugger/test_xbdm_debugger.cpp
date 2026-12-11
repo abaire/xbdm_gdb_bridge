@@ -624,57 +624,60 @@ struct ActiveThreadResolutionFixture : XBDMDebuggerFixture {
     Connect();
     AwaitQuiescence();
 
+    // Notifications and commands may still be in flight when the fixture is
+    // destroyed, so the callbacks share ownership of the observed state.
     notification_handler_id_ = context_->RegisterNotificationHandler(
-        [this](const std::shared_ptr<XBDMNotification>& notification,
-               XBDMContext&) {
-          const std::lock_guard lock(mutex_);
+        [state = state_](const std::shared_ptr<XBDMNotification>& notification,
+                         XBDMContext&) {
+          const std::lock_guard lock(state->mutex);
           if (notification->Type() == NT_BREAKPOINT) {
-            ++breakpoint_notifications_;
+            ++state->breakpoint_notifications;
           } else if (notification->Type() == NT_EXECUTION_STATE_CHANGED) {
             auto msg =
                 std::dynamic_pointer_cast<NotificationExecutionStateChanged>(
                     notification);
             if (msg->state == S_STOPPED) {
-              ++stopped_notifications_;
+              ++state->stopped_notifications;
             }
           }
-          condition_variable_.notify_all();
+          state->condition_variable.notify_all();
         });
 
-    server->SetAfterCommandHandler("isstopped", [this](const std::string& p) {
-      RDCPMapResponse params(p);
-      auto thread_id = params.GetOptionalDWORD("thread");
-      if (thread_id.has_value()) {
-        const std::lock_guard lock(mutex_);
-        ++isstopped_requests_[*thread_id];
-      }
-    });
+    server->SetAfterCommandHandler(
+        "isstopped", [state = state_](const std::string& p) {
+          RDCPMapResponse params(p);
+          auto thread_id = params.GetOptionalDWORD("thread");
+          if (thread_id.has_value()) {
+            const std::lock_guard lock(state->mutex);
+            ++state->isstopped_requests[*thread_id];
+          }
+        });
   }
 
   bool AwaitBreakpointNotifications(uint32_t count) {
-    std::unique_lock lock(mutex_);
-    return condition_variable_.wait_for(lock, std::chrono::seconds(5), [&]() {
-      return breakpoint_notifications_ >= count;
-    });
+    std::unique_lock lock(state_->mutex);
+    return state_->condition_variable.wait_for(
+        lock, std::chrono::seconds(5),
+        [&]() { return state_->breakpoint_notifications >= count; });
   }
 
   bool AwaitStoppedNotifications(uint32_t count) {
-    std::unique_lock lock(mutex_);
-    return condition_variable_.wait_for(lock, std::chrono::seconds(5), [&]() {
-      return stopped_notifications_ >= count;
-    });
+    std::unique_lock lock(state_->mutex);
+    return state_->condition_variable.wait_for(
+        lock, std::chrono::seconds(5),
+        [&]() { return state_->stopped_notifications >= count; });
   }
 
   uint32_t IsStoppedRequests(uint32_t thread_id) {
-    const std::lock_guard lock(mutex_);
-    auto it = isstopped_requests_.find(thread_id);
-    return it == isstopped_requests_.end() ? 0 : it->second;
+    const std::lock_guard lock(state_->mutex);
+    auto it = state_->isstopped_requests.find(thread_id);
+    return it == state_->isstopped_requests.end() ? 0 : it->second;
   }
 
   uint32_t TotalIsStoppedRequests() {
-    const std::lock_guard lock(mutex_);
+    const std::lock_guard lock(state_->mutex);
     uint32_t ret = 0;
-    for (auto& [_, count] : isstopped_requests_) {
+    for (auto& [_, count] : state_->isstopped_requests) {
       ret += count;
     }
     return ret;
@@ -688,12 +691,16 @@ struct ActiveThreadResolutionFixture : XBDMDebuggerFixture {
   }
 
  private:
+  struct ObservedState {
+    std::mutex mutex;
+    std::condition_variable condition_variable;
+    uint32_t breakpoint_notifications{0};
+    uint32_t stopped_notifications{0};
+    std::map<uint32_t, uint32_t> isstopped_requests;
+  };
+
   int notification_handler_id_{0};
-  std::mutex mutex_;
-  std::condition_variable condition_variable_;
-  uint32_t breakpoint_notifications_{0};
-  uint32_t stopped_notifications_{0};
-  std::map<uint32_t, uint32_t> isstopped_requests_;
+  std::shared_ptr<ObservedState> state_{std::make_shared<ObservedState>()};
 };
 
 }  // namespace
