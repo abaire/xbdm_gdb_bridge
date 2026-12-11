@@ -99,10 +99,26 @@ void GDBBridgeFixture::ConnectGDB() {
   BOOST_REQUIRE(gdb.Connect(address));
 }
 
+IPAddress GDBBridgeFixture::GDBListenAddress() {
+  IPAddress address;
+  BOOST_REQUIRE(interface->GetGDBListenAddress(address));
+  return address;
+}
+
+void GDBBridgeFixture::ReconnectGDB() {
+  auto address = GDBListenAddress();
+  gdb.Close();
+  BOOST_REQUIRE(gdb.Connect(address));
+}
+
+void GDBBridgeFixture::ExpectNoPacket() {
+  auto packet = gdb.Receive(kQuietPeriod);
+  BOOST_TEST(!packet.has_value(), "Unexpected packet " << packet.value_or(""));
+}
+
 void GDBBridgeFixture::ContinueAndExpectNoReply() {
   BOOST_REQUIRE(gdb.Send("vCont;c"));
-  auto reply = gdb.Receive(kQuietPeriod);
-  BOOST_TEST(!reply.has_value(), "Unexpected reply " << reply.value_or(""));
+  ExpectNoPacket();
 }
 
 uint32_t GDBBridgeFixture::IsStoppedRequests(uint32_t thread_id) {

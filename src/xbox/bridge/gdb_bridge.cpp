@@ -30,7 +30,19 @@ bool GDBBridge::AddTransport(std::shared_ptr<GDBTransport> transport) {
   if (HasGDBClient()) {
     return false;
   }
-  gdb_ = std::move(transport);
+
+  // Discard any state left over from a previous client.
+  {
+    const std::lock_guard lock(stop_packet_lock_);
+    gdb_ = std::move(transport);
+    waiting_on_stop_packet_.store(false);
+    execution_state_changed_since_waiting_ = false;
+    // Invalidate any fallback stop packet scheduled for a stop that occurred
+    // before this client connected.
+    ++stop_generation_;
+  }
+  thread_id_for_command_.clear();
+  thread_info_buffer_.clear();
 
   // TODO: Either chain notifications off the debugger or add "go last" flag.
   // Currently the debugger receives the same notifications as the bridge and

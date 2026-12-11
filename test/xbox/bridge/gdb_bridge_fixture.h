@@ -40,6 +40,15 @@ struct GDBBridgeFixture {
   //! halts the target before processing any packets.
   void ConnectGDB();
 
+  //! Returns the address at which the GDB server is listening.
+  IPAddress GDBListenAddress();
+
+  //! Disconnects the client and connects it to the same GDB server again.
+  void ReconnectGDB();
+
+  //! Verifies that no packet is sent within kQuietPeriod.
+  void ExpectNoPacket();
+
   //! Resumes all threads and verifies that no stop reply is sent.
   void ContinueAndExpectNoReply();
 

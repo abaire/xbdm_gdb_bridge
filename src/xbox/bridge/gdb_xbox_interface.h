@@ -45,6 +45,11 @@ class GDBXBOXInterface : public DebuggerXBOXInterface {
 
  private:
   void OnGDBClientConnected(int sock, IPAddress& address);
+  //! Returns true once no GDB client is connected, or false if a client
+  //! remains connected after a short grace period.
+  [[nodiscard]] bool WaitForPreviousGDBClientToDisconnect() const;
+  //! Halts the target in preparation for a newly connected GDB client.
+  bool HaltForNewClient();
   void OnGDBPacketReceived(const std::shared_ptr<GDBPacket>& packet);
 
   void DispatchGDBPacket(const std::shared_ptr<GDBPacket>& packet);
