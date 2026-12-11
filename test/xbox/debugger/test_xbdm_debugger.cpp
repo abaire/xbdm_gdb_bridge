@@ -722,24 +722,45 @@ DEBUGGER_TEST_CASE(BreakNotificationSetsActiveThreadWithoutPolling) {
 
 DEBUGGER_TEST_CASE(StopWithoutBreakResolvesActiveThreadLazily) {
   Bootup();
-  server->AddThread("test_thread");
+  uint32_t thread_id = server->AddThread("test_thread");
   ConnectAndObserve();
 
-  StopTarget();
+  BOOST_REQUIRE(
+      server->SimulateStopWithoutThreadNotification(thread_id, "debugstr"));
+  BOOST_REQUIRE(AwaitStoppedNotifications(1));
   AwaitQuiescence();
 
   BOOST_TEST(TotalIsStoppedRequests() == 0);
 
-  // The mock "stop" command stops every thread, so any of them is acceptable.
   auto active_thread = debugger->ActiveThread();
   BOOST_REQUIRE(active_thread);
+  BOOST_TEST(active_thread->thread_id == thread_id);
   BOOST_TEST(active_thread->stopped);
-  BOOST_TEST(IsStoppedRequests(active_thread->thread_id) > 0);
+  BOOST_TEST(IsStoppedRequests(thread_id) > 0);
 
   // Subsequent accesses should not repeat the lookup.
   auto requests = TotalIsStoppedRequests();
   auto again = debugger->ActiveThread();
   BOOST_TEST(again == active_thread);
+  BOOST_TEST(TotalIsStoppedRequests() == requests);
+}
+
+DEBUGGER_TEST_CASE(StopCommandResolvesActiveThreadOnceWithoutStoppedThreads) {
+  Bootup();
+  server->AddThread("test_thread");
+  ConnectAndObserve();
+
+  // A "stop" leaves every thread reporting as not stopped.
+  StopTarget();
+  AwaitQuiescence();
+
+  BOOST_TEST(TotalIsStoppedRequests() == 0);
+
+  auto previous = debugger->ActiveThreadID();
+  auto requests = TotalIsStoppedRequests();
+  BOOST_TEST(requests > 0);
+
+  BOOST_TEST((debugger->ActiveThreadID() == previous));
   BOOST_TEST(TotalIsStoppedRequests() == requests);
 }
 
