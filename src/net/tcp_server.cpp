@@ -58,10 +58,7 @@ bool TCPServer::Listen(const IPAddress& address) {
   return true;
 
 close_and_fail:
-  shutdown(socket_, SHUT_RDWR);
-  close(socket_);
-  socket_ = -1;
-  is_shutdown_ = true;
+  Close();
   return false;
 }
 
@@ -70,11 +67,18 @@ void TCPServer::SetConnection(int sock, const IPAddress& address) {
 }
 
 int TCPServer::Select(fd_set& read_fds, fd_set& write_fds, fd_set& except_fds) {
-  int ret = TCPSocketBase::Select(read_fds, write_fds, except_fds);
-
+  // Hold socket_lock_ across the whole method so that a concurrent Close()
+  // cannot run between adding descriptors and reporting the result. Returning
+  // -1 after adding a descriptor would cause the SelectThread to remove this
+  // server (closing its descriptors) while they are still in the fd_sets.
   const std::lock_guard lock(socket_lock_);
+  if (is_shutdown_) {
+    return -1;
+  }
+
+  int ret = TCPSocketBase::Select(read_fds, write_fds, except_fds);
   if (socket_ < 0) {
-    return is_shutdown_ ? -1 : ret;
+    return ret;
   }
 
   FD_SET(socket_, &read_fds);

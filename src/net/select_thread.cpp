@@ -6,6 +6,7 @@
 #include <chrono>
 #include <future>
 #include <string>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 
@@ -18,6 +19,8 @@ static constexpr int kQuiescenseTimeoutMicroseconds = 10000;
 SelectThread::SelectThread(std::string debug_name)
     : select_signaller_(std::make_shared<TaskConnection>("SelectSignaller")),
       debug_name_(std::move(debug_name)) {}
+
+SelectThread::~SelectThread() { Stop(); }
 
 void SelectThread::ThreadMainBootstrap(SelectThread* instance) {
   debug::SetCurrentThreadName(instance->debug_name_);
@@ -136,11 +139,11 @@ void SelectThread::ThreadMain() {
         continue;
       }
 
-      char buffer[256];
-      strerror_r(err, buffer, 256);
-      LOG(error) << debug_name_ << " select failed " << err << " - " << buffer
-                 << DescribeInvalidDescriptors(recv_fds, send_fds, except_fds,
-                                               max_fd);
+      LOG(error) << debug_name_ << " select failed " << err << " - "
+                 << std::generic_category().message(err)
+                 << (err == EBADF ? DescribeInvalidDescriptors(
+                                        recv_fds, send_fds, except_fds, max_fd)
+                                  : std::string());
       // TODO: Determine if this would ever be recoverable.
       WaitMilliseconds(kMinSleepMilliseconds);
       continue;

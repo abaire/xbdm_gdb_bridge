@@ -9,8 +9,11 @@ SignalingBase::SignalingBase(const std::string& name) : SelectableBase(name) {
   if (pipe(pipe_fds_) == -1) {
     assert(!"Failed to create pipe for TaskConnection");
   }
-  // Make the read end non-blocking so we can drain it
+  // Make the read end non-blocking so we can drain it.
   fcntl(pipe_fds_[0], F_SETFL, O_NONBLOCK);
+  // Make the write end non-blocking so that signaling never blocks while
+  // holding pipe_lock_. If the pipe is full, a wakeup is already pending.
+  fcntl(pipe_fds_[1], F_SETFL, O_NONBLOCK);
 }
 
 SignalingBase::~SignalingBase() {
@@ -66,6 +69,7 @@ bool SignalingBase::Process(const fd_set& read_fds, const fd_set&,
 }
 
 void SignalingBase::Close() {
+  is_shutdown_ = true;
   const std::lock_guard lock(pipe_lock_);
   if (pipe_fds_[1] >= 0) {
     // Wake the SelectThread so that it notices the closure and removes this

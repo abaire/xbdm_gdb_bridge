@@ -1,6 +1,7 @@
 #include "gdb_xbox_interface.h"
 
 #include <boost/asio/dispatch.hpp>
+#include <chrono>
 
 #include "gdb/gdb_transport.h"
 #include "net/delegating_server.h"
@@ -25,7 +26,10 @@ bool GDBXBOXInterface::StartGDBServer(const IPAddress& address) {
       name_ + "__gdb_server", [this](int sock, IPAddress& address) {
         this->OnGDBClientConnected(sock, address);
       });
-  select_thread_->AddConnection(gdb_server_);
+  auto removed = std::make_shared<std::promise<void>>();
+  gdb_server_removed_ = removed->get_future().share();
+  select_thread_->AddConnection(gdb_server_,
+                                [removed]() { removed->set_value(); });
 
   return gdb_server_->Listen(address);
 }
@@ -34,6 +38,17 @@ void GDBXBOXInterface::StopGDBServer() {
   if (gdb_server_) {
     gdb_server_->Close();
     gdb_server_.reset();
+
+    // The SelectThread closes the listening socket asynchronously. Wait for
+    // that so the port may be immediately rebound by a subsequent Listen().
+    static constexpr auto kServerRemovalTimeout = std::chrono::seconds(2);
+    if (gdb_server_removed_.valid() && select_thread_ &&
+        select_thread_->IsRunning() &&
+        gdb_server_removed_.wait_for(kServerRemovalTimeout) !=
+            std::future_status::ready) {
+      LOG(warning) << "Timed out waiting for GDB server to close.";
+    }
+    gdb_server_removed_ = {};
   }
   if (gdb_bridge_) {
     gdb_bridge_->Stop();

@@ -19,7 +19,7 @@ class XBDMNotification;
 class XBDMNotificationTransport;
 class XBDMTransport;
 
-class XBDMContext {
+class XBDMContext : public std::enable_shared_from_this<XBDMContext> {
  public:
   typedef std::function<void(const std::shared_ptr<XBDMNotification>&,
                              XBDMContext&)>

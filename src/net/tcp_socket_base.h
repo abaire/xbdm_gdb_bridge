@@ -16,6 +16,8 @@ class TCPSocketBase : public SignalingBase {
         socket_(sock),
         address_(std::move(address)) {}
 
+  ~TCPSocketBase() override;
+
   virtual void SetConnection(int sock, const IPAddress& address);
   [[nodiscard]] bool IsConnected() const { return socket_ >= 0; }
   [[nodiscard]] const IPAddress& Address() const { return address_; }
