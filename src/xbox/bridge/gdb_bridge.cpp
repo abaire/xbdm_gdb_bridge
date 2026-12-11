@@ -5,6 +5,7 @@
 
 #include <boost/algorithm/hex.hpp>
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/log/trivial.hpp>
 #include <cstdio>
 
@@ -19,8 +20,11 @@
 #include "xbox/xbdm_context.h"
 
 GDBBridge::GDBBridge(std::shared_ptr<XBDMContext> xbdm_context,
-                     std::shared_ptr<XBDMDebugger> debugger)
-    : xbdm_(std::move(xbdm_context)), debugger_(std::move(debugger)) {}
+                     std::shared_ptr<XBDMDebugger> debugger,
+                     std::shared_ptr<boost::asio::thread_pool> executor)
+    : xbdm_(std::move(xbdm_context)),
+      debugger_(std::move(debugger)),
+      executor_(std::move(executor)) {}
 
 bool GDBBridge::AddTransport(std::shared_ptr<GDBTransport> transport) {
   if (HasGDBClient()) {
@@ -44,6 +48,8 @@ bool GDBBridge::AddTransport(std::shared_ptr<GDBTransport> transport) {
 }
 
 void GDBBridge::Stop() {
+  // Invalidate any pending fallback stop packet.
+  ++stop_generation_;
   if (HasGDBClient()) {
     gdb_->Close();
     gdb_.reset();
@@ -970,6 +976,8 @@ bool GDBBridge::SendThreadStopPacket(const std::shared_ptr<Thread>& thread) {
   }
 
   waiting_on_stop_packet_.store(false);
+  // Any pending fallback stop packet is now obsolete.
+  ++stop_generation_;
   gdb_->Send(GDBPacket(buffer));
   return true;
 }
@@ -1402,12 +1410,29 @@ void GDBBridge::HandleVCont(const std::string& args) {
 
 void GDBBridge::MarkWaitingForStopPacket() {
   auto thread = debugger_->GetFirstStoppedThread();
+
+  const std::lock_guard lock(stop_packet_lock_);
+  // Any fallback scheduled for a previous stop is obsolete.
+  ++stop_generation_;
   if (thread) {
     SendThreadStopPacket(thread);
     waiting_on_stop_packet_.store(false);
   } else {
     waiting_on_stop_packet_.store(true);
   }
+}
+
+void GDBBridge::SendStopPacketIfWaiting(
+    const std::shared_ptr<Thread>& thread,
+    std::optional<uint32_t> stop_generation) {
+  const std::lock_guard lock(stop_packet_lock_);
+  if (!waiting_on_stop_packet_) {
+    return;
+  }
+  if (stop_generation && *stop_generation != stop_generation_) {
+    return;
+  }
+  SendThreadStopPacket(thread);
 }
 
 void GDBBridge::OnNotification(
@@ -1483,43 +1508,65 @@ void GDBBridge::OnExecutionStateChanged(
     return;
   }
 
+  uint32_t generation = ++stop_generation_;
   if (!waiting_on_stop_packet_) {
     return;
   }
 
-  SendThreadStopPacket(debugger_->ActiveThread());
+  // A thread-specific notification (break, watchpoint, etc...) generally
+  // follows the state change and will send the stop packet for the
+  // appropriate thread. Some stops (e.g., debugstr with a stop flag or an
+  // explicit "stop" command) are not followed by such a notification, so
+  // schedule a fallback that will query the debugger for a stopped thread.
+  if (!executor_) {
+    SendFallbackStopPacket(generation);
+    return;
+  }
+
+  auto timer = std::make_shared<boost::asio::steady_timer>(
+      executor_->get_executor(), kStopPacketGracePeriod);
+  timer->async_wait([weak_this = weak_from_this(), timer,
+                     generation](const boost::system::error_code& ec) {
+    if (ec) {
+      return;
+    }
+    auto bridge = weak_this.lock();
+    if (bridge) {
+      bridge->SendFallbackStopPacket(generation);
+    }
+  });
+}
+
+void GDBBridge::SendFallbackStopPacket(uint32_t stop_generation) {
+  if (stop_generation != stop_generation_ || !waiting_on_stop_packet_) {
+    return;
+  }
+
+  LOG_GDB(trace) << "No thread-specific stop notification received, "
+                    "sending stop packet for active thread.";
+  // ActiveThread() may poll the target, so it is called without holding
+  // stop_packet_lock_ to avoid blocking notification processing.
+  auto thread = debugger_->ActiveThread();
+  SendStopPacketIfWaiting(thread, stop_generation);
 }
 
 void GDBBridge::OnBreakpoint(
     const std::shared_ptr<NotificationBreakpoint>& msg) {
-  if (!waiting_on_stop_packet_) {
-    return;
-  }
-
-  SendThreadStopPacket(debugger_->ActiveThread());
+  SendStopPacketIfWaiting(debugger_->GetThread(msg->thread_id));
 }
 
 void GDBBridge::OnWatchpoint(
     const std::shared_ptr<NotificationWatchpoint>& msg) {
-  if (!waiting_on_stop_packet_) {
-    return;
-  }
-  SendThreadStopPacket(debugger_->ActiveThread());
+  SendStopPacketIfWaiting(debugger_->GetThread(msg->thread_id));
 }
 
 void GDBBridge::OnSingleStep(
     const std::shared_ptr<NotificationSingleStep>& msg) {
   LOG_GDB(warning) << "SingleStep: " << *msg;
-  if (!waiting_on_stop_packet_) {
-    return;
-  }
-  SendThreadStopPacket(debugger_->ActiveThread());
+  SendStopPacketIfWaiting(debugger_->GetThread(msg->thread_id));
 }
 
 void GDBBridge::OnException(const std::shared_ptr<NotificationException>& msg) {
   LOG_GDB(warning) << "Received exception: " << *msg;
-  if (!waiting_on_stop_packet_) {
-    return;
-  }
-  SendThreadStopPacket(debugger_->ActiveThread());
+  SendStopPacketIfWaiting(debugger_->GetThread(msg->thread_id));
 }

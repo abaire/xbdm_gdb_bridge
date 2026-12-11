@@ -20,7 +20,8 @@ bool GDBXBOXInterface::StartGDBServer(const IPAddress& address) {
   if (!xbdm_debugger_) {
     xbdm_debugger_ = std::make_shared<XBDMDebugger>(xbdm_context_);
   }
-  gdb_bridge_ = std::make_shared<GDBBridge>(xbdm_context_, xbdm_debugger_);
+  gdb_bridge_ =
+      std::make_shared<GDBBridge>(xbdm_context_, xbdm_debugger_, gdb_executor_);
 
   gdb_server_ = std::make_shared<DelegatingServer>(
       name_ + "__gdb_server", [this](int sock, IPAddress& address) {

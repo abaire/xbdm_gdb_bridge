@@ -227,6 +227,10 @@ class XBDMDebugger {
 
   bool BreakOnNextThreadCreate();
 
+  //! If the target has stopped without a thread-specific notification having
+  //! set the active thread, polls the known threads to find a stopped one.
+  void ResolveActiveThreadIfNeeded();
+
  private:
   bool is_attached_{false};
   std::shared_ptr<XBDMContext> context_;
@@ -236,6 +240,12 @@ class XBDMDebugger {
   ExecutionState state_{S_INVALID};
 
   std::optional<uint32_t> active_thread_id_;
+  //! Set when the target has stopped but the active thread has not yet been
+  //! determined. Guarded by threads_lock_.
+  bool active_thread_unresolved_{false};
+  //! Incremented whenever the active thread or its resolution state changes.
+  //! Guarded by threads_lock_.
+  uint32_t active_thread_generation_{0};
 
   mutable std::recursive_mutex threads_lock_;
   std::list<std::shared_ptr<Thread>> threads_;
