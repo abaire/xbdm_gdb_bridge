@@ -236,3 +236,141 @@ BRIDGE_TEST_CASE(StepReportsSteppedThreadWithoutPolling) {
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(ReconnectTests, GDBBridgeFixture)
+
+//! A new client may attach after a previous client disconnects while the target
+//! is halted, and receives a stop reply for the fresh halt.
+BRIDGE_TEST_CASE(ReconnectAfterDisconnectWhileHalted) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+
+  ReconnectGDB();
+  ExpectNoPacket();
+  auto reply = gdb.Request("?", kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+//! A new client may attach after a previous client disconnects while the target
+//! is running, halting the target and receiving a stop reply.
+BRIDGE_TEST_CASE(ReconnectAfterDisconnectWhileRunning) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  ReconnectGDB();
+  ExpectNoPacket();
+  auto reply = gdb.Request("?", kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+//! A new client may attach after a previous client interrupted the target and
+//! then disconnected.
+BRIDGE_TEST_CASE(ReconnectAfterInterrupt) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  ContinueAndExpectNoReply();
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  auto interrupt_reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(interrupt_reply.has_value());
+  BOOST_TEST(interrupt_reply->starts_with("T05thread:"));
+
+  ReconnectGDB();
+  ExpectNoPacket();
+  auto reply = gdb.Request("?", kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+//! A client that attaches after a previous client interrupted the target may
+//! itself interrupt the target.
+BRIDGE_TEST_CASE(InterruptAfterReconnectAfterInterrupt) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  ContinueAndExpectNoReply();
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  BOOST_REQUIRE(gdb.Receive(kReplyTimeout));
+
+  ReconnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+//! A stop that occurs while no client is attached is not reported to the next
+//! client as an unsolicited stop reply.
+BRIDGE_TEST_CASE(ReconnectAfterBreakpointWhileDisconnected) {
+  server->AddThread("first");
+  auto second_thread = server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  gdb.Close();
+  BOOST_REQUIRE(
+      server->SimulateExecutionBreakpoint(kBreakAddress, second_thread));
+
+  ReconnectGDB();
+  ExpectNoPacket();
+  auto reply = gdb.Request("?", kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(*reply == StopReplyForThread(second_thread));
+}
+
+//! A client that connects just before the previous client's disconnect is
+//! processed is accepted.
+BRIDGE_TEST_CASE(ConnectWhilePreviousClientDisconnecting) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+
+  GDBTestClient next_client;
+  BOOST_REQUIRE(next_client.Connect(GDBListenAddress()));
+  gdb.Close();
+
+  auto reply = next_client.Request("?", kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+//! A second client is rejected while the first remains connected.
+BRIDGE_TEST_CASE(SecondConcurrentClientIsRejected) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+
+  GDBTestClient next_client;
+  BOOST_REQUIRE(next_client.Connect(GDBListenAddress()));
+  BOOST_TEST(!next_client.Request("?", kReplyTimeout).has_value());
+
+  auto reply = gdb.Request("?", kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+//! A client that detaches before disconnecting does not prevent a new client
+//! from attaching.
+BRIDGE_TEST_CASE(ReconnectAfterDetach) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  auto detach_reply = gdb.Request("D", kReplyTimeout);
+  BOOST_REQUIRE(detach_reply.has_value());
+  BOOST_TEST(*detach_reply == "OK");
+
+  ReconnectGDB();
+  ExpectNoPacket();
+  auto reply = gdb.Request("?", kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+BOOST_AUTO_TEST_SUITE_END()

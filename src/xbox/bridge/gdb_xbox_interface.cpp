@@ -73,15 +73,6 @@ bool GDBXBOXInterface::GetGDBListenAddress(IPAddress& ret) const {
 
 void GDBXBOXInterface::OnGDBClientConnected(int sock, IPAddress& address) {
   assert(gdb_bridge_);
-  if (gdb_bridge_->HasGDBClient()) {
-    LOG_XBDM(warning) << "Disallowing additional GDB connection from "
-                      << address;
-    shutdown(sock, SHUT_RDWR);
-    close(sock);
-    return;
-  }
-
-  LOG_XBDM(trace) << "GDB channel established from " << address;
   auto transport = std::make_shared<GDBTransport>(
       "GDB", sock, address, [this](const std::shared_ptr<GDBPacket>& packet) {
         this->OnGDBPacketReceived(packet);
@@ -90,7 +81,15 @@ void GDBXBOXInterface::OnGDBClientConnected(int sock, IPAddress& address) {
   // Bounce to the executor so the select thread is not blocked by any attempt
   // to communicate with XBDM.
   assert(gdb_executor_);
-  boost::asio::dispatch(*gdb_executor_, [this, transport]() mutable {
+  boost::asio::dispatch(*gdb_executor_, [this, transport, address]() mutable {
+    if (!this->WaitForPreviousGDBClientToDisconnect()) {
+      LOG_XBDM(warning) << "Disallowing additional GDB connection from "
+                        << address;
+      transport->Close();
+      return;
+    }
+    LOG_XBDM(trace) << "GDB channel established from " << address;
+
     uint32_t i;
 
     if (!this->xbdm_debugger_->IsAttached()) {
@@ -112,14 +111,7 @@ void GDBXBOXInterface::OnGDBClientConnected(int sock, IPAddress& address) {
       ClearGDBLaunchTarget();
     }
 
-    for (i = 0; i < kMaxDebuggerHaltAttempts &&
-                !this->xbdm_debugger_->HaltAllResumingIfNeeded();
-         ++i) {
-      LOG_XBDM(trace) << "GDB: Debugger initial halt failed. Attempt "
-                      << (i + 1);
-      WaitMilliseconds(50);
-    }
-    if (i == kMaxDebuggerHaltAttempts) {
+    if (!this->HaltForNewClient()) {
       LOG_XBDM(error) << "GDB: Failed to halt target.";
       transport->Close();
       return;
@@ -133,6 +125,57 @@ void GDBXBOXInterface::OnGDBClientConnected(int sock, IPAddress& address) {
       return;
     }
   });
+}
+
+bool GDBXBOXInterface::WaitForPreviousGDBClientToDisconnect() const {
+  // A client that reconnects immediately after disconnecting may be accepted
+  // by the SelectThread before it has processed the previous client's
+  // disconnection, so allow a short grace period for it to do so.
+  static constexpr auto kPreviousClientDisconnectTimeout =
+      std::chrono::milliseconds(250);
+  static constexpr uint32_t kPollIntervalMilliseconds = 10;
+
+  auto deadline =
+      std::chrono::steady_clock::now() + kPreviousClientDisconnectTimeout;
+  while (gdb_bridge_->HasGDBClient()) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    WaitMilliseconds(kPollIntervalMilliseconds);
+  }
+  return true;
+}
+
+bool GDBXBOXInterface::HaltForNewClient() {
+  for (int i = 0; i < kMaxDebuggerHaltAttempts; ++i) {
+    if (!xbdm_debugger_->HaltAllResumingIfNeeded()) {
+      // Every thread may have been left halted while execution continues
+      // (e.g., by another XBDM client resuming execution after a halt, as
+      // GDBBridge::HandleInterruptRequest once did). Halting again in that
+      // state has no effect, so HaltAll never observes the "stopped" state.
+      auto stopped_thread = xbdm_debugger_->GetFirstStoppedThread();
+      if (!stopped_thread) {
+        LOG_XBDM(trace) << "GDB: Debugger initial halt failed. Attempt "
+                        << (i + 1);
+        WaitMilliseconds(50);
+        continue;
+      }
+      xbdm_debugger_->SetActiveThread(stopped_thread->thread_id);
+    }
+
+    // Even if HaltAll succeeds, execution may have been resumed with every
+    // thread halted, with the notification reporting the resumption still in
+    // flight. Stop execution explicitly so that the new client sees the same
+    // state as after a fresh halt. "stop" succeeds if already stopped.
+    if (!xbdm_debugger_->Stop() ||
+        !xbdm_debugger_->WaitForState(
+            S_STOPPED, XBDMDebugger::kDefaultHaltAllMaxWaitMilliseconds)) {
+      LOG_XBDM(warning) << "GDB: Failed to stop execution after halt.";
+    }
+    return true;
+  }
+
+  return false;
 }
 
 void GDBXBOXInterface::OnGDBPacketReceived(
