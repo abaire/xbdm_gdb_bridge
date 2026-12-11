@@ -788,4 +788,24 @@ DEBUGGER_TEST_CASE(ExplicitSetActiveThreadSupersedesLazyResolution) {
   BOOST_TEST(TotalIsStoppedRequests() == 0);
 }
 
+DEBUGGER_TEST_CASE(HaltAllResumingIfNeededAfterStopCommandHaltsThread) {
+  Bootup();
+  server->AddThread("test_thread");
+  ConnectAndObserve();
+
+  // A "stop" leaves every thread reporting as not stopped and XBDM defers any
+  // subsequent "halt" until execution resumes.
+  StopTarget();
+  AwaitQuiescence();
+
+  BOOST_REQUIRE(debugger->HaltAllResumingIfNeeded());
+  // The halt takes effect on resume and is announced by a break notification.
+  BOOST_REQUIRE(AwaitBreakpointNotifications(1));
+
+  auto active_thread = debugger->ActiveThread();
+  BOOST_REQUIRE(active_thread);
+  BOOST_TEST(active_thread->stopped);
+  BOOST_TEST(server->GetExecutionState() == S_STOPPED);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

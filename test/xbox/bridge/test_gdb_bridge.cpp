@@ -3,7 +3,10 @@
 
 #include "configure_test.h"
 #include "gdb_bridge_fixture.h"
+#include "rdcp/xbdm_requests.h"
 #include "xbox/bridge/gdb_bridge.h"
+#include "xbox/bridge/gdb_xbox_interface.h"
+#include "xbox/xbdm_context.h"
 
 using namespace xbdm_gdb_bridge::testing;
 using namespace std::chrono_literals;
@@ -112,6 +115,34 @@ BRIDGE_TEST_CASE(StopWithoutThreadNotificationFallsBackAfterGracePeriod) {
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(*reply == StopReplyForThread(second_thread));
   BOOST_TEST(elapsed >= GDBBridge::kStopPacketGracePeriod);
+}
+
+//! An XBDM "stop" issued outside of GDB stops execution without stopping any
+//! thread. The bridge halts a thread so that GDB receives a stop reply, and the
+//! target can then be resumed and interrupted normally.
+BRIDGE_TEST_CASE(ExternalStopReportsHaltedThread) {
+  server->AddThread("first");
+  server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  auto start = std::chrono::steady_clock::now();
+  auto stop = std::make_shared<Stop>();
+  interface->Context()->SendCommandSync(stop);
+  BOOST_REQUIRE(stop->IsOK());
+
+  auto reply = gdb.Receive(kReplyTimeout);
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+  BOOST_TEST(elapsed >= GDBBridge::kStopPacketGracePeriod);
+
+  ContinueAndExpectNoReply();
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

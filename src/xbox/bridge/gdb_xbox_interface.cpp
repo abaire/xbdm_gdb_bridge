@@ -112,8 +112,8 @@ void GDBXBOXInterface::OnGDBClientConnected(int sock, IPAddress& address) {
       ClearGDBLaunchTarget();
     }
 
-    for (i = 0;
-         i < kMaxDebuggerHaltAttempts && !this->xbdm_debugger_->HaltAll();
+    for (i = 0; i < kMaxDebuggerHaltAttempts &&
+                !this->xbdm_debugger_->HaltAllResumingIfNeeded();
          ++i) {
       LOG_XBDM(trace) << "GDB: Debugger initial halt failed. Attempt "
                       << (i + 1);
