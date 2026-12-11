@@ -1,6 +1,7 @@
 #ifndef XBDM_GDB_BRIDGE_XBDM_CONTEXT_H
 #define XBDM_GDB_BRIDGE_XBDM_CONTEXT_H
 
+#include <atomic>
 #include <boost/asio/thread_pool.hpp>
 #include <future>
 #include <list>
@@ -81,12 +82,17 @@ class XBDMContext : public std::enable_shared_from_this<XBDMContext> {
   bool XBDMConnect(std::shared_ptr<XBDMTransport>& transport,
                    int max_wait_millis = 5000);
 
+  //! Returns the control executor, or nullptr if the context is shutting down.
+  std::shared_ptr<boost::asio::thread_pool> GetControlExecutor();
+
   void DispatchNotification(
       const std::shared_ptr<XBDMNotification>& notification);
 
  private:
   std::string name_;
   IPAddress xbox_address_;
+  //! Set once Shutdown() begins; no new connections are made afterwards.
+  std::atomic<bool> shutting_down_{false};
 
   std::shared_ptr<SelectThread> select_thread_;
   std::shared_ptr<XBDMTransport> xbdm_transport_;
@@ -103,6 +109,8 @@ class XBDMContext : public std::enable_shared_from_this<XBDMContext> {
   //! Map of command processor name to dedicated transport channel.
   std::map<std::string, std::shared_ptr<XBDMTransport>> dedicated_transports_;
 
+  //! Guards the xbdm_control_executor_ pointer itself.
+  std::mutex control_executor_lock_;
   std::shared_ptr<boost::asio::thread_pool> xbdm_control_executor_;
   std::shared_ptr<boost::asio::thread_pool> notification_executor_;
 

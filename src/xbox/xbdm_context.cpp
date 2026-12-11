@@ -11,6 +11,30 @@
 #include "util/logging.h"
 #include "util/timer.h"
 
+namespace {
+
+//! Owns the promise for a command dispatched to the control executor. If the
+//! handler is destroyed without running (e.g., because the executor was
+//! stopped during shutdown), the command is failed so that waiters are not
+//! left blocked or handed a broken promise.
+struct PendingCommand {
+  explicit PendingCommand(std::shared_ptr<RDCPProcessedRequest> request)
+      : request(std::move(request)) {}
+
+  ~PendingCommand() {
+    if (!fulfilled) {
+      request->status = StatusCode::ERR_NOT_CONNECTED;
+      promise.set_value(request);
+    }
+  }
+
+  std::shared_ptr<RDCPProcessedRequest> request;
+  std::promise<std::shared_ptr<RDCPProcessedRequest>> promise;
+  bool fulfilled{false};
+};
+
+}  // namespace
+
 XBDMContext::XBDMContext(std::string name, IPAddress xbox_address,
                          std::shared_ptr<SelectThread> select_thread)
     : name_(std::move(name)),
@@ -33,6 +57,9 @@ XBDMContext::XBDMContext(std::string name, IPAddress xbox_address,
 void XBDMContext::Shutdown() {
   {
     const std::lock_guard lock(transport_lock_);
+    // Set under transport_lock_ so that ExecuteXBDMPromise cannot reconnect a
+    // transport once it has been closed below.
+    shutting_down_ = true;
     for (const auto& it : dedicated_transports_) {
       it.second->Close();
     }
@@ -43,10 +70,15 @@ void XBDMContext::Shutdown() {
       xbdm_transport_.reset();
     }
   }
-  if (xbdm_control_executor_) {
-    xbdm_control_executor_->stop();
-    xbdm_control_executor_->join();
-    xbdm_control_executor_.reset();
+  std::shared_ptr<boost::asio::thread_pool> control_executor;
+  {
+    const std::lock_guard lock(control_executor_lock_);
+    control_executor = std::move(xbdm_control_executor_);
+  }
+  if (control_executor) {
+    control_executor->stop();
+    control_executor->join();
+    control_executor.reset();
   }
   if (notification_server_) {
     notification_server_->Close();
@@ -182,15 +214,20 @@ std::shared_ptr<RDCPProcessedRequest> XBDMContext::SendCommandSync(
 std::future<std::shared_ptr<RDCPProcessedRequest>> XBDMContext::SendCommand(
     const std::shared_ptr<RDCPProcessedRequest>& command,
     const std::string& dedicated_handler) {
-  assert(xbdm_control_executor_ && "SendCommand called before Start.");
-  std::promise<std::shared_ptr<RDCPProcessedRequest>> promise;
-  auto future = promise.get_future();
+  auto pending = std::make_shared<PendingCommand>(command);
+  auto future = pending->promise.get_future();
 
-  boost::asio::dispatch(
-      *xbdm_control_executor_, [this, promise = std::move(promise), command,
-                                dedicated_handler]() mutable {
-        this->ExecuteXBDMPromise(promise, command, nullptr, dedicated_handler);
-      });
+  auto executor = GetControlExecutor();
+  if (!executor) {
+    // Shutting down: the destruction of pending fails the command.
+    return future;
+  }
+
+  boost::asio::dispatch(*executor, [this, pending, dedicated_handler]() {
+    this->ExecuteXBDMPromise(pending->promise, pending->request, nullptr,
+                             dedicated_handler);
+    pending->fulfilled = true;
+  });
   return future;
 }
 
@@ -205,16 +242,29 @@ std::shared_ptr<RDCPProcessedRequest> XBDMContext::SendCommandSync(
 std::future<std::shared_ptr<RDCPProcessedRequest>> XBDMContext::SendCommand(
     const std::shared_ptr<RDCPProcessedRequest>& command,
     const std::shared_ptr<XBDMTransport>& transport) {
-  assert(xbdm_control_executor_ && "SendCommand called before Start.");
-  std::promise<std::shared_ptr<RDCPProcessedRequest>> promise;
-  auto future = promise.get_future();
+  auto pending = std::make_shared<PendingCommand>(command);
+  auto future = pending->promise.get_future();
 
-  boost::asio::dispatch(
-      *xbdm_control_executor_,
-      [this, promise = std::move(promise), command, transport]() mutable {
-        this->ExecuteXBDMPromise(promise, command, transport);
-      });
+  auto executor = GetControlExecutor();
+  if (!executor) {
+    // Shutting down: the destruction of pending fails the command.
+    return future;
+  }
+
+  boost::asio::dispatch(*executor, [this, pending, transport]() {
+    this->ExecuteXBDMPromise(pending->promise, pending->request, transport);
+    pending->fulfilled = true;
+  });
   return future;
+}
+
+std::shared_ptr<boost::asio::thread_pool> XBDMContext::GetControlExecutor() {
+  const std::lock_guard lock(control_executor_lock_);
+  if (shutting_down_) {
+    return nullptr;
+  }
+  assert(xbdm_control_executor_ && "SendCommand called before Start.");
+  return xbdm_control_executor_;
 }
 
 bool XBDMContext::CreateDedicatedChannel(const std::string& command_handler) {
@@ -256,6 +306,11 @@ void XBDMContext::ExecuteXBDMPromise(
     const std::string& dedicated_handler) {
   if (!transport) {
     const std::lock_guard lock(transport_lock_);
+    if (shutting_down_) {
+      request->status = StatusCode::ERR_NOT_CONNECTED;
+      promise.set_value(request);
+      return;
+    }
     if (!dedicated_handler.empty()) {
       auto it = dedicated_transports_.find(dedicated_handler);
       if (it == dedicated_transports_.end() || it->second->IsShutdown()) {
@@ -302,6 +357,9 @@ bool XBDMContext::XBDMConnect(std::shared_ptr<XBDMTransport>& transport,
 
   if (transport->IsShutdown()) {
     const std::lock_guard lock(transport_lock_);
+    if (shutting_down_) {
+      return false;
+    }
     std::string dedicated_name;
     for (const auto& [name, dedicated_transport] : dedicated_transports_) {
       if (dedicated_transport == transport) {
@@ -334,7 +392,7 @@ bool XBDMContext::XBDMConnect(std::shared_ptr<XBDMTransport>& transport,
   }
 
   static constexpr int busywait_millis = 5;
-  while (max_wait_millis > 0) {
+  while (max_wait_millis > 0 && !shutting_down_) {
     if (transport->CanProcessCommands()) {
       return true;
     }

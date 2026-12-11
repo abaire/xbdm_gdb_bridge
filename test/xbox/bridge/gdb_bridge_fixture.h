@@ -24,6 +24,10 @@ namespace xbdm_gdb_bridge::testing {
 //! MockXBDMServer::HandleStop).
 struct GDBBridgeFixture {
   static constexpr std::chrono::milliseconds kReplyTimeout{1000};
+  //! Maximum time to wait for the reply to the first request on a new GDB
+  //! connection, which includes accepting the connection and attaching the
+  //! debugger.
+  static constexpr std::chrono::milliseconds kConnectReplyTimeout{5000};
 
   //! Time to wait when asserting that no packet is sent. Comfortably longer
   //! than GDBBridge::kStopPacketGracePeriod.

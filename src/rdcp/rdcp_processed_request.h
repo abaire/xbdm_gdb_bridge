@@ -25,7 +25,10 @@ struct RDCPProcessedRequest : public RDCPRequest {
 
   void Abandon() final;
 
+  //! Blocks until the request has been completed or abandoned.
   void WaitUntilCompleted();
+  //! Blocks until the request has been completed or abandoned, returning false
+  //! if the wait timed out first.
   bool WaitUntilCompleted(int max_wait_milliseconds);
 
   virtual void ProcessResponse(const std::shared_ptr<RDCPResponse>& response) {}
@@ -36,9 +39,17 @@ struct RDCPProcessedRequest : public RDCPRequest {
   StatusCode status{INVALID};
   std::string message;
 
+ private:
+  void MarkCompleted();
+
  protected:
   std::mutex mutex_;
-  std::condition_variable completed_;
+
+ private:
+  // Guarded by mutex_. Records completion so that a waiter that starts waiting
+  // after the request was completed or abandoned does not block forever.
+  bool completed_{false};
+  std::condition_variable completed_condition_;
 };
 
 #endif  // XBDM_GDB_BRIDGE_RDCP_PROCESSED_REQUEST_H
