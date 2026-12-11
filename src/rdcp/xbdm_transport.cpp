@@ -13,20 +13,22 @@ bool XBDMTransport::Connect(const IPAddress& address) {
   }
 
   LOG_XBDM(trace) << Name() << " connecting to XBDM at " << address;
-  socket_ = socket(PF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (socket_ < 0) {
+  // Connect on a private descriptor and only publish it once connected so the
+  // SelectThread never selects on a socket that may be closed on failure.
+  int sock = socket(PF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (sock < 0) {
     return false;
   }
 
-  address_ = address;
   const struct sockaddr_in& addr = address.Address();
-  if (connect(socket_, reinterpret_cast<struct sockaddr const*>(&addr),
+  if (connect(sock, reinterpret_cast<struct sockaddr const*>(&addr),
               sizeof(addr))) {
     LOG_XBDM(error) << Name() << " connect failed " << errno;
-    close(socket_);
-    socket_ = -1;
+    close(sock);
     return false;
   }
+
+  SetConnection(sock, address);
 
   LOG_XBDM(trace) << Name() << " connected.";
 
