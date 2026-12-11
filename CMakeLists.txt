@@ -855,6 +855,36 @@ target_link_libraries(
 )
 add_test(NAME xbox_debugger_tests COMMAND xbox_debugger_tests)
 
+# gdb_bridge_tests
+add_executable(
+        gdb_bridge_tests
+        test/xbox/bridge/test_main.cpp
+        test/xbox/bridge/test_gdb_bridge.cpp
+        test/xbox/bridge/gdb_bridge_fixture.cpp
+        test/xbox/bridge/gdb_bridge_fixture.h
+        test/xbox/bridge/gdb_test_client.cpp
+        test/xbox/bridge/gdb_test_client.h
+)
+target_include_directories(
+        gdb_bridge_tests
+        PRIVATE src
+        PRIVATE test
+)
+target_link_libraries(
+        gdb_bridge_tests
+        LINK_PRIVATE
+        Boost::log
+        Boost::unit_test_framework
+        mock_xbdm_server
+        xbdm_gdb_bridge_xbox_bridge
+        xbdm_gdb_bridge_xbox_debugger
+        xbdm_gdb_bridge_xbox_xbdm_context
+        xbdm_gdb_bridge_net
+        xbdm_gdb_bridge_rdcp
+        test_util
+)
+add_test(NAME gdb_bridge_tests COMMAND gdb_bridge_tests)
+
 # mock_xbdm_server_tests
 add_executable(
         mock_xbdm_server_tests

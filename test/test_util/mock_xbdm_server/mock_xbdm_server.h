@@ -266,6 +266,20 @@ class MockXBDMServer {
                                  bool stop = true);
 
   /**
+   * Marks the given thread as stopped with the given stop reason and moves the
+   * target into the stopped state without posting any thread-specific
+   * notification (only "execution stopped").
+   *
+   * Models stops such as a debugstr/assert prompt, whose notification
+   * sequence has not been observed on hardware or xemu; the stop reasons
+   * accepted by "isstopped" are taken from the client's IsStopped parser.
+   *
+   * @return true if the thread exists
+   */
+  bool SimulateStopWithoutThreadNotification(
+      uint32_t thread_id, const std::string& stop_reason = "debugstr");
+
+  /**
    * Performs a fake dashboard bootup
    */
   void SimulateBootToDashboard();
@@ -284,6 +298,7 @@ class MockXBDMServer {
   bool HandleGetMem2(ClientTransport& client, const std::string& parameters);
   bool HandleSetMem(ClientTransport& client, const std::string& parameters);
   bool HandleGo(ClientTransport& client, const std::string& parameters);
+  bool HandleHalt(ClientTransport& client, const std::string& parameters);
   bool HandleStop(ClientTransport& client, const std::string& parameters);
   bool HandleIsStopped(ClientTransport& client, const std::string& parameters);
   bool HandleModules(ClientTransport& client, const std::string& parameters);

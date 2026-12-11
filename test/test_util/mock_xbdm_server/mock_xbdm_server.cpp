@@ -381,6 +381,7 @@ bool MockXBDMServer::ProcessCommand(ClientTransport& client,
   HANDLE("getcontext", GetContext)
   HANDLE("getmem2", GetMem2)
   HANDLE("go", Go)
+  HANDLE("halt", Halt)
   HANDLE("isstopped", IsStopped)
   HANDLE("modsections", ModSections)
   HANDLE("modules", Modules)
@@ -829,21 +830,88 @@ bool MockXBDMServer::HandleGo(ClientTransport& client, const std::string&) {
 }
 
 bool MockXBDMServer::HandleStop(ClientTransport& client, const std::string&) {
+  // Observed on xemu with a debug BIOS: "stop" halts execution but does not
+  // cause any thread to report as stopped via "isstopped" and is not followed
+  // by any thread-specific notification.
   auto previous_state = SetExecutionState(S_STOPPED);
 
-  {
-    std::lock_guard lock(state_mutex_);
-    for (auto& entry : state_.threads) {
-      entry.second.stopped = true;
-    }
-  }
-
   if (previous_state == S_STOPPED) {
-    SendResponse(client, ERR_UNEXPECTED, "Already stopped");
+    SendResponse(client, ERR_UNEXPECTED, "already stopped");
   } else {
     SendResponse(client, OK);
   }
 
+  return true;
+}
+
+bool MockXBDMServer::HandleHalt(ClientTransport& client,
+                                const std::string& parameters) {
+  RDCPMapResponse params(parameters);
+  auto thread_id = params.GetOptionalDWORD("thread");
+
+  // Observed on xemu with a debug BIOS (single-threaded titles only): "halt"
+  // while running produces an "execution stopped" notification followed by a
+  // "break" notification for the halted thread, which then reports a "break"
+  // stop reason via "isstopped".
+  //
+  // Not modeled:
+  // * Halting multiple threads has not been observed; a break notification is
+  //   posted for each halted thread in ID order.
+  // * "halt" while already stopped responds OK but only takes effect after the
+  //   next "go".
+  // * "halt thread=" has only been observed while stopped.
+  std::lock_guard lock(state_mutex_);
+  if (thread_id.has_value() &&
+      state_.threads.find(*thread_id) == state_.threads.end()) {
+    SendResponse(client, ERR_NO_SUCH_THREAD);
+    return true;
+  }
+
+  if (state_.execution_state == S_STOPPED) {
+    SendResponse(client, OK);
+    return true;
+  }
+
+  std::vector<SimulatedThread*> halted;
+  for (auto& [id, thread] : state_.threads) {
+    if (!thread.created || thread.stopped) {
+      continue;
+    }
+    if (thread_id.has_value() && id != *thread_id) {
+      continue;
+    }
+    thread.stopped = true;
+    thread.stop_reason = "break";
+    halted.push_back(&thread);
+  }
+
+  SendResponse(client, OK);
+
+  if (halted.empty()) {
+    return true;
+  }
+
+  SetExecutionState(S_STOPPED);
+  for (auto* thread : halted) {
+    std::stringstream notification;
+    notification << "break addr=0x" << std::hex << thread->eip.value_or(0)
+                 << " thread=" << std::dec << thread->id << " stop\r\n";
+    PostNotification(notification.str());
+  }
+  return true;
+}
+
+bool MockXBDMServer::SimulateStopWithoutThreadNotification(
+    uint32_t thread_id, const std::string& stop_reason) {
+  std::lock_guard lock(state_mutex_);
+  auto entry = state_.threads.find(thread_id);
+  if (entry == state_.threads.end()) {
+    return false;
+  }
+
+  entry->second.stopped = true;
+  entry->second.stop_reason = stop_reason;
+  SetExecutionState(S_STOPPED);
   return true;
 }
 
@@ -925,7 +993,7 @@ bool MockXBDMServer::HandleIsStopped(ClientTransport& client,
   }
 
   std::stringstream response;
-  response << thread.stop_reason << " addr=" << std::hex
+  response << thread.stop_reason << " addr=0x" << std::hex
            << thread.eip.value_or(0) << " thread=" << std::dec << thread.id;
   SendResponse(client, OK, response.str());
   return true;
