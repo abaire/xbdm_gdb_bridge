@@ -244,11 +244,11 @@ BOOST_FIXTURE_TEST_SUITE(ReconnectTests, GDBBridgeFixture)
 BRIDGE_TEST_CASE(ReconnectAfterDisconnectWhileHalted) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
 
   ReconnectGDB();
   ExpectNoPacket();
-  auto reply = gdb.Request("?", kReplyTimeout);
+  auto reply = gdb.Request("?", kConnectReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(reply->starts_with("T05thread:"));
 }
@@ -258,12 +258,12 @@ BRIDGE_TEST_CASE(ReconnectAfterDisconnectWhileHalted) {
 BRIDGE_TEST_CASE(ReconnectAfterDisconnectWhileRunning) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   ContinueAndExpectNoReply();
 
   ReconnectGDB();
   ExpectNoPacket();
-  auto reply = gdb.Request("?", kReplyTimeout);
+  auto reply = gdb.Request("?", kConnectReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(reply->starts_with("T05thread:"));
 }
@@ -273,7 +273,7 @@ BRIDGE_TEST_CASE(ReconnectAfterDisconnectWhileRunning) {
 BRIDGE_TEST_CASE(ReconnectAfterInterrupt) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   ContinueAndExpectNoReply();
   BOOST_REQUIRE(gdb.SendInterrupt());
   auto interrupt_reply = gdb.Receive(kReplyTimeout);
@@ -282,9 +282,24 @@ BRIDGE_TEST_CASE(ReconnectAfterInterrupt) {
 
   ReconnectGDB();
   ExpectNoPacket();
-  auto reply = gdb.Request("?", kReplyTimeout);
+  auto reply = gdb.Request("?", kConnectReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+//! A client that attaches after a previous client interrupted the target can
+//! resume it without receiving a stop reply for a halt it did not request.
+BRIDGE_TEST_CASE(ContinueAfterReconnectAfterInterruptSendsNoStopReply) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  BOOST_REQUIRE(gdb.Receive(kReplyTimeout));
+
+  ReconnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
 }
 
 //! A client that attaches after a previous client interrupted the target may
@@ -292,13 +307,13 @@ BRIDGE_TEST_CASE(ReconnectAfterInterrupt) {
 BRIDGE_TEST_CASE(InterruptAfterReconnectAfterInterrupt) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   ContinueAndExpectNoReply();
   BOOST_REQUIRE(gdb.SendInterrupt());
   BOOST_REQUIRE(gdb.Receive(kReplyTimeout));
 
   ReconnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   BOOST_REQUIRE(gdb.SendInterrupt());
   auto reply = gdb.Receive(kReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
@@ -311,7 +326,7 @@ BRIDGE_TEST_CASE(ReconnectAfterBreakpointWhileDisconnected) {
   server->AddThread("first");
   auto second_thread = server->AddThread("second");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   ContinueAndExpectNoReply();
 
   gdb.Close();
@@ -320,7 +335,7 @@ BRIDGE_TEST_CASE(ReconnectAfterBreakpointWhileDisconnected) {
 
   ReconnectGDB();
   ExpectNoPacket();
-  auto reply = gdb.Request("?", kReplyTimeout);
+  auto reply = gdb.Request("?", kConnectReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(*reply == StopReplyForThread(second_thread));
 }
@@ -330,7 +345,7 @@ BRIDGE_TEST_CASE(ReconnectAfterBreakpointWhileDisconnected) {
 BRIDGE_TEST_CASE(ConnectWhilePreviousClientDisconnecting) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
 
   GDBTestClient next_client;
   BOOST_REQUIRE(next_client.Connect(GDBListenAddress()));
@@ -345,13 +360,13 @@ BRIDGE_TEST_CASE(ConnectWhilePreviousClientDisconnecting) {
 BRIDGE_TEST_CASE(SecondConcurrentClientIsRejected) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
 
   GDBTestClient next_client;
   BOOST_REQUIRE(next_client.Connect(GDBListenAddress()));
   BOOST_TEST(!next_client.Request("?", kReplyTimeout).has_value());
 
-  auto reply = gdb.Request("?", kReplyTimeout);
+  auto reply = gdb.Request("?", kConnectReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(reply->starts_with("T05thread:"));
 }
@@ -361,14 +376,14 @@ BRIDGE_TEST_CASE(SecondConcurrentClientIsRejected) {
 BRIDGE_TEST_CASE(ReconnectAfterDetach) {
   server->AddThread("thread");
   ConnectGDB();
-  BOOST_REQUIRE(gdb.Request("?", kReplyTimeout));
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
   auto detach_reply = gdb.Request("D", kReplyTimeout);
   BOOST_REQUIRE(detach_reply.has_value());
   BOOST_TEST(*detach_reply == "OK");
 
   ReconnectGDB();
   ExpectNoPacket();
-  auto reply = gdb.Request("?", kReplyTimeout);
+  auto reply = gdb.Request("?", kConnectReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(reply->starts_with("T05thread:"));
 }

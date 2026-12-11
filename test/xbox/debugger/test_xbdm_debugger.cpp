@@ -1,3 +1,4 @@
+#include <atomic>
 #include <boost/test/unit_test.hpp>
 #include <chrono>
 #include <condition_variable>
@@ -866,6 +867,30 @@ DEBUGGER_TEST_CASE(HaltAllResumingIfNeededAfterStopCommandHaltsThread) {
   BOOST_REQUIRE(active_thread);
   BOOST_TEST(active_thread->stopped);
   BOOST_TEST(server->GetExecutionState() == S_STOPPED);
+}
+
+//! XBDM defers a "halt" requested while execution is stopped until execution
+//! next resumes, where it would produce an unexpected break, so HaltAll must
+//! not send one when a thread is already halted.
+DEBUGGER_TEST_CASE(HaltAllWhileStoppedAtBreakpointDoesNotHalt) {
+  Bootup();
+  server->AddThread("first_thread", 0x80001000);
+  uint32_t second_thread = server->AddThread("second_thread", 0x80002000);
+  ConnectAndObserve();
+
+  BOOST_REQUIRE(server->SimulateExecutionBreakpoint(0x80002000, second_thread));
+  BOOST_REQUIRE(AwaitBreakpointNotifications(1));
+  AwaitQuiescence();
+
+  std::atomic<uint32_t> halt_requests{0};
+  server->SetAfterCommandHandler(
+      "halt", [&halt_requests](const std::string&) { ++halt_requests; });
+
+  BOOST_REQUIRE(debugger->HaltAll());
+  BOOST_TEST(halt_requests == 0u);
+  auto active_thread_id = debugger->ActiveThreadID();
+  BOOST_REQUIRE(active_thread_id.has_value());
+  BOOST_TEST(*active_thread_id == second_thread);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

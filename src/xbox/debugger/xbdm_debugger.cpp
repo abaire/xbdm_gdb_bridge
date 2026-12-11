@@ -1376,9 +1376,16 @@ bool XBDMDebugger::HaltAll(uint32_t optimistic_max_wait) {
     return true;
   }
 
-  // If the target is already stopped, the halt will not produce any
-  // notifications.
+  // XBDM defers a "halt" requested while execution is stopped until execution
+  // next resumes, at which point it would produce a break that nobody asked
+  // for. If a thread is already halted there is nothing to do.
   const bool was_stopped = CurrentKnownState() == S_STOPPED;
+  if (was_stopped) {
+    if (auto stopped_thread = GetFirstStoppedThread()) {
+      SetActiveThread(stopped_thread->thread_id);
+      return true;
+    }
+  }
 
   {
     auto request = std::make_shared<::Halt>();
@@ -1440,8 +1447,12 @@ bool XBDMDebugger::HaltAllResumingIfNeeded(uint32_t optimistic_max_wait) {
   // Execution may have been stopped without stopping any thread (e.g., by an
   // explicit "stop" command). XBDM defers a halt requested in this state until
   // execution next resumes.
-  if (CurrentKnownState() != S_STOPPED || GetFirstStoppedThread()) {
+  if (CurrentKnownState() != S_STOPPED) {
     return HaltAll(optimistic_max_wait);
+  }
+  if (auto stopped_thread = GetFirstStoppedThread()) {
+    SetActiveThread(stopped_thread->thread_id);
+    return true;
   }
 
   if (Threads().empty()) {
