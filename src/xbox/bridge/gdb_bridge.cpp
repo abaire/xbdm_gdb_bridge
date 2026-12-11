@@ -40,9 +40,15 @@ bool GDBBridge::AddTransport(std::shared_ptr<GDBTransport> transport) {
   // debugger could hold a weak_ptr to a notification listener (this class) to
   // be notified once it has finished processing notifications from the context.
   xbdm_->UnregisterNotificationHandler(notification_handler_id_);
+  // Notifications may be dispatched after this bridge has been destroyed, so
+  // the handler must not retain a raw pointer.
   notification_handler_id_ = xbdm_->RegisterNotificationHandler(
-      [this](const std::shared_ptr<XBDMNotification>& notification,
-             XBDMContext&) { this->OnNotification(notification); });
+      [weak_this = weak_from_this()](
+          const std::shared_ptr<XBDMNotification>& notification, XBDMContext&) {
+        if (auto bridge = weak_this.lock()) {
+          bridge->OnNotification(notification);
+        }
+      });
 
   return true;
 }
@@ -50,6 +56,10 @@ bool GDBBridge::AddTransport(std::shared_ptr<GDBTransport> transport) {
 void GDBBridge::Stop() {
   // Invalidate any pending fallback stop packet.
   ++stop_generation_;
+  if (notification_handler_id_) {
+    xbdm_->UnregisterNotificationHandler(notification_handler_id_);
+    notification_handler_id_ = 0;
+  }
   if (HasGDBClient()) {
     gdb_->Close();
     gdb_.reset();
