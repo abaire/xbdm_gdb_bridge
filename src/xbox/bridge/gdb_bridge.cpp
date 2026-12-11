@@ -248,7 +248,7 @@ void GDBBridge::HandleInterruptRequest(const GDBPacket& packet) {
   LOG_GDB(trace) << "Processing GDB interrupt request";
 #endif
 
-  if (!debugger_->HaltAll()) {
+  if (!debugger_->HaltAllResumingIfNeeded()) {
     LOG_GDB(error) << "Failed to halt on GDB interrupt request";
     SendError(EBADMSG);
     return;
@@ -1557,6 +1557,24 @@ void GDBBridge::SendFallbackStopPacket(uint32_t stop_generation) {
   // ActiveThread() may poll the target, so it is called without holding
   // stop_packet_lock_ to avoid blocking notification processing.
   auto thread = debugger_->ActiveThread();
+  if ((!thread || !thread->stopped) &&
+      debugger_->CurrentKnownState() == S_STOPPED) {
+    // Execution was stopped without stopping any thread (e.g., by an XBDM
+    // "stop" issued outside of GDB), so there is no thread to report. Halting
+    // converts this into an ordinary stop with a halted thread.
+    LOG_GDB(info) << "Target stopped without a stopped thread, halting.";
+    if (!debugger_->HaltAllResumingIfNeeded()) {
+      LOG_GDB(error) << "Failed to halt externally stopped target.";
+      return;
+    }
+
+    // The halt produces its own notifications, which may already have sent the
+    // stop packet. GDB cannot resume until it receives one, so the generation
+    // is not checked here.
+    SendStopPacketIfWaiting(debugger_->ActiveThread());
+    return;
+  }
+
   SendStopPacketIfWaiting(thread, stop_generation);
 }
 

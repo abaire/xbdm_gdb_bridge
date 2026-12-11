@@ -1400,6 +1400,55 @@ bool XBDMDebugger::HaltAll(uint32_t optimistic_max_wait) {
   return active_thread->stopped;
 }
 
+bool XBDMDebugger::HaltAllResumingIfNeeded(uint32_t optimistic_max_wait) {
+  // Execution may have been stopped without stopping any thread (e.g., by an
+  // explicit "stop" command). XBDM defers a halt requested in this state until
+  // execution next resumes.
+  if (CurrentKnownState() != S_STOPPED || GetFirstStoppedThread()) {
+    return HaltAll(optimistic_max_wait);
+  }
+
+  if (Threads().empty()) {
+    LOG_DEBUGGER(warning) << "HaltAllResumingIfNeeded called with no threads.";
+    return false;
+  }
+
+  auto request = std::make_shared<::Halt>();
+  context_->SendCommandSync(request);
+  if (!request->IsOK()) {
+    LOG_DEBUGGER(error) << "Failed to request halt " << request->status << " "
+                        << request->message;
+    return false;
+  }
+
+  return ResumeToApplyHalt(optimistic_max_wait);
+}
+
+bool XBDMDebugger::ResumeToApplyHalt(uint32_t max_wait_milliseconds) {
+  LOG_DEBUGGER(trace) << "Resuming to apply deferred halt";
+  if (!Go()) {
+    LOG_DEBUGGER(error) << "Failed to resume to apply deferred halt";
+    return false;
+  }
+
+  constexpr uint32_t kDelayPerLoopMilliseconds = 10;
+  uint32_t waited = 0;
+  auto stopped_thread = GetFirstStoppedThread();
+  while (!stopped_thread && waited < max_wait_milliseconds) {
+    WaitMilliseconds(kDelayPerLoopMilliseconds);
+    waited += kDelayPerLoopMilliseconds;
+    stopped_thread = GetFirstStoppedThread();
+  }
+
+  if (!stopped_thread) {
+    LOG_DEBUGGER(warning) << "No threads stopped after deferred halt";
+    return false;
+  }
+
+  SetActiveThread(stopped_thread->thread_id);
+  return true;
+}
+
 bool XBDMDebugger::Halt() {
   auto thread = ActiveThread();
   if (!thread) {

@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -299,6 +300,8 @@ class MockXBDMServer {
   bool HandleSetMem(ClientTransport& client, const std::string& parameters);
   bool HandleGo(ClientTransport& client, const std::string& parameters);
   bool HandleHalt(ClientTransport& client, const std::string& parameters);
+  //! Halts the given thread (or the lowest-numbered running thread if 0).
+  void ApplyHalt(uint32_t thread_id);
   bool HandleStop(ClientTransport& client, const std::string& parameters);
   bool HandleIsStopped(ClientTransport& client, const std::string& parameters);
   bool HandleModules(ClientTransport& client, const std::string& parameters);
@@ -376,6 +379,9 @@ class MockXBDMServer {
 
   mutable std::recursive_mutex state_mutex_;
   MockXboxState state_;
+  //! A halt requested while stopped, applied on the next "go". The value is
+  //! the requested thread ID or 0 for any thread. Guarded by state_mutex_.
+  std::optional<uint32_t> pending_halt_;
 
   std::map<std::string, CommandHandler> custom_handlers_;
 

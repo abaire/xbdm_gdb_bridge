@@ -122,6 +122,11 @@ class XBDMDebugger {
   bool ContinueThread(uint32_t thread_id, bool no_break_on_exception = false);
   bool HaltAll(
       uint32_t optimistic_max_wait = kDefaultHaltAllMaxWaitMilliseconds);
+  //! Like HaltAll, but if execution has been stopped without stopping any
+  //! thread (e.g., by an XBDM "stop"), resumes execution so that the halt takes
+  //! effect and a stopped thread can be reported.
+  bool HaltAllResumingIfNeeded(
+      uint32_t optimistic_max_wait = kDefaultHaltAllMaxWaitMilliseconds);
   //! Halts the active thread.
   bool Halt();
 
@@ -226,6 +231,10 @@ class XBDMDebugger {
   void PerformAfterStopActions(const std::shared_ptr<Thread>& active_thread);
 
   bool BreakOnNextThreadCreate();
+
+  //! Resumes execution so that a halt requested while execution was stopped
+  //! takes effect, then waits for a halted thread and makes it active.
+  bool ResumeToApplyHalt(uint32_t max_wait_milliseconds);
 
   //! If the target has stopped without a thread-specific notification having
   //! set the active thread, polls the known threads to find a stopped one.
