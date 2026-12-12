@@ -306,7 +306,7 @@ void MockXBDMServer::SendKeyHexValue(ClientTransport& transport,
 
 void MockXBDMServer::OnClientBytesReceived(
     xbdm_gdb_bridge::testing::ClientTransport& transport) {
-  if (transport.BytesAvailable() < 4) {
+  if (!transport.IsExpectingBinary() && transport.BytesAvailable() < 4) {
     return;
   }
 
@@ -315,10 +315,26 @@ void MockXBDMServer::OnClientBytesReceived(
   char const* buffer = reinterpret_cast<char*>(read_buffer.data());
 
   auto buffer_end = buffer + read_buffer.size();
-  auto message_end = ParseMessage(buffer, buffer_end);
   long bytes_processed = 0;
 
-  while (message_end) {
+  while (true) {
+    if (transport.IsExpectingBinary()) {
+      auto size = static_cast<long>(transport.ExpectedBinarySize());
+      if (buffer_end - buffer < size) {
+        break;
+      }
+      std::vector<uint8_t> binary(buffer, buffer + size);
+      buffer += size;
+      bytes_processed += size;
+      transport.TakeBinaryReceivedHandler()(transport, std::move(binary));
+      continue;
+    }
+
+    auto message_end = ParseMessage(buffer, buffer_end);
+    if (!message_end) {
+      break;
+    }
+
     long message_len = message_end - buffer;
     long packet_len = message_len + kTerminatorLen;
     bytes_processed += packet_len;
@@ -355,7 +371,6 @@ void MockXBDMServer::OnClientBytesReceived(
     }
 
     buffer += packet_len;
-    message_end = ParseMessage(buffer, buffer_end);
   }
 
   transport.ShiftReadBuffer(bytes_processed);
@@ -381,6 +396,7 @@ bool MockXBDMServer::ProcessCommand(ClientTransport& client,
   HANDLE("continue", Continue)
   HANDLE("debugger", Debugger)
   HANDLE("getcontext", GetContext)
+  HANDLE("getextcontext", GetExtContext)
   HANDLE("getmem2", GetMem2)
   HANDLE("go", Go)
   HANDLE("halt", Halt)
@@ -712,6 +728,41 @@ bool MockXBDMServer::HandleTitle(ClientTransport& client,
   return true;
 }
 
+bool MockXBDMServer::HandleGetExtContext(ClientTransport& client,
+                                         const std::string& parameters) {
+  RDCPMapResponse params(parameters);
+  auto thread_id = params.GetOptionalDWORD("thread");
+  if (!thread_id.has_value()) {
+    SendResponse(client, ERR_UNEXPECTED, "Missing thread");
+    return true;
+  }
+
+  std::lock_guard lock(state_mutex_);
+  auto entry = state_.threads.find(thread_id.value());
+  if (entry == state_.threads.end()) {
+    SendResponse(client, ERR_NO_SUCH_THREAD);
+    return true;
+  }
+
+  // Observed on xemu: only stopped threads report their extended context.
+  auto& thread = entry->second;
+  if (!thread.stopped) {
+    SendResponse(client, ERR_NOT_STOPPED, "not stopped");
+    return true;
+  }
+
+  // The context is preceded by its size as a little-endian uint32.
+  std::vector<uint8_t> response(4);
+  auto size = static_cast<uint32_t>(thread.ext_context.size());
+  for (int i = 0; i < 4; ++i) {
+    response[i] = static_cast<uint8_t>(size >> (i * 8));
+  }
+  response.insert(response.end(), thread.ext_context.begin(),
+                  thread.ext_context.end());
+  SendBinaryResponse(client, response);
+  return true;
+}
+
 bool MockXBDMServer::HandleGetContext(ClientTransport& client,
                                       const std::string& parameters) {
   RDCPMapResponse params(parameters);
@@ -911,7 +962,30 @@ bool MockXBDMServer::HandleSetContext(ClientTransport& client,
   // The trap flag is only honored when set explicitly, as some simulated
   // threads report every EFLAGS bit as set.
   auto eflags = params.GetOptionalDWORD("EFlags");
-  thread.single_step_pending = eflags.has_value() && (*eflags & kTrapFlag);
+  if (eflags.has_value()) {
+    thread.single_step_pending = (*eflags & kTrapFlag) != 0;
+  }
+
+  // An extended context is sent as binary data after a 204 response.
+  auto ext_size = params.GetOptionalDWORD("ext");
+  if (ext_size.has_value()) {
+    auto id = thread_id.value();
+    client.ExpectBinary(*ext_size, [this, id](ClientTransport& transport,
+                                              std::vector<uint8_t> data) {
+      {
+        std::lock_guard data_lock(state_mutex_);
+        auto it = state_.threads.find(id);
+        if (it != state_.threads.end()) {
+          auto& context = it->second.ext_context;
+          std::copy_n(data.begin(), std::min(data.size(), context.size()),
+                      context.begin());
+        }
+      }
+      SendResponse(transport, OK);
+    });
+    SendResponse(client, OK_SEND_BINARY_DATA);
+    return true;
+  }
 
   SendResponse(client, OK);
   return true;
@@ -1283,6 +1357,24 @@ std::optional<uint32_t> MockXBDMServer::GetThreadRegister(
     return std::nullopt;
   }
   return it->second.ReadRegister(reg_name);
+}
+
+std::vector<uint8_t> MockXBDMServer::GetThreadExtContext(uint32_t thread_id) {
+  std::lock_guard lock(state_mutex_);
+  auto it = state_.threads.find(thread_id);
+  if (it == state_.threads.end()) {
+    return {};
+  }
+  return it->second.ext_context;
+}
+
+void MockXBDMServer::SetThreadExtContext(uint32_t thread_id,
+                                         const std::vector<uint8_t>& context) {
+  std::lock_guard lock(state_mutex_);
+  auto it = state_.threads.find(thread_id);
+  if (it != state_.threads.end()) {
+    it->second.ext_context = context;
+  }
 }
 
 void MockXBDMServer::SuspendThread(uint32_t thread_id) {

@@ -1,10 +1,13 @@
 #ifndef XBDM_GDB_BRIDGE_THREAD_CONTEXT_H
 #define XBDM_GDB_BRIDGE_THREAD_CONTEXT_H
 
+#include <array>
 #include <cinttypes>
 #include <cstring>
+#include <iomanip>
 #include <optional>
 #include <ostream>
+#include <vector>
 
 #include "rdcp/rdcp_response_processors.h"
 #include "util/optional.h"
@@ -131,106 +134,111 @@ struct ThreadContext {
   }
 };
 
+/**
+ * Extended (x87 FPU and SSE) thread state, exchanged with XBDM through
+ * "getextcontext" and "setcontext ext=" as the 512-byte FXSAVE image.
+ *
+ * The raw image is kept so that writing it back preserves every field,
+ * including those that are not otherwise interpreted.
+ */
 struct ThreadFloatContext {
-  int32_t control{0};
-  int32_t status{0};
-  int32_t tag{0};
-  int32_t error_offset{0};
-  int32_t error_selector{0};
-  int32_t data_offset{0};
-  int32_t data_selector{0};
-  int64_t st0{0};
-  int64_t st1{0};
-  int64_t st2{0};
-  int64_t st3{0};
-  int64_t st4{0};
-  int64_t st5{0};
-  int64_t st6{0};
-  int64_t st7{0};
-  int32_t cr0_npx_state{0};
+  static constexpr size_t kSize = 512;
 
-  void Parse(const std::vector<char>& buffer) {
-    auto data = reinterpret_cast<const uint8_t*>(buffer.data());
-    auto values = reinterpret_cast<const int32_t*>(data);
-    control = *values++;
-    status = *values++;
-    tag = *values++;
-    error_offset = *values++;
-    error_selector = *values++;
-    data_offset = *values++;
-    data_selector = *values++;
+  // Offsets of fields within the FXSAVE image.
+  static constexpr size_t kControlWordOffset = 0;           // u16
+  static constexpr size_t kStatusWordOffset = 2;            // u16
+  static constexpr size_t kAbridgedTagWordOffset = 4;       // u8
+  static constexpr size_t kOpcodeOffset = 6;                // u16
+  static constexpr size_t kInstructionOffsetOffset = 8;     // u32
+  static constexpr size_t kInstructionSelectorOffset = 12;  // u16
+  static constexpr size_t kOperandOffsetOffset = 16;        // u32
+  static constexpr size_t kOperandSelectorOffset = 20;      // u16
+  static constexpr size_t kMxcsrOffset = 24;                // u32
+  static constexpr size_t kMxcsrMaskOffset = 28;            // u32
+  static constexpr size_t kStRegistersOffset = 32;
+  static constexpr size_t kStRegisterStride = 16;
+  static constexpr size_t kStRegisterSize = 10;
+  static constexpr size_t kXmmRegistersOffset = 160;
+  static constexpr size_t kXmmRegisterSize = 16;
+  static constexpr uint32_t kNumStRegisters = 8;
+  static constexpr uint32_t kNumXmmRegisters = 8;
 
-    data = reinterpret_cast<const uint8_t*>(values);
-    memcpy(&st0, data, 10);
-    data += 10;
-    memcpy(&st1, data, 10);
-    data += 10;
-    memcpy(&st2, data, 10);
-    data += 10;
-    memcpy(&st3, data, 10);
-    data += 10;
-    memcpy(&st4, data, 10);
-    data += 10;
-    memcpy(&st5, data, 10);
-    data += 10;
-    memcpy(&st6, data, 10);
-    data += 10;
-    memcpy(&st7, data, 10);
-    data += 10;
+  std::array<uint8_t, kSize> data{};
 
-    cr0_npx_state = *reinterpret_cast<const int32_t*>(data);
+  //! Loads the FXSAVE image. Returns false if `buffer` is too short.
+  bool Parse(const std::vector<char>& buffer) {
+    if (buffer.size() < kSize) {
+      return false;
+    }
+    memcpy(data.data(), buffer.data(), kSize);
+    return true;
   }
 
   [[nodiscard]] std::vector<uint8_t> Serialize() const {
-    std::vector<uint8_t> ret(8 * 4 + 80);
-    auto data = ret.data();
-    auto values = reinterpret_cast<int32_t*>(data);
-    *values++ = control;
-    *values++ = status;
-    *values++ = tag;
-    *values++ = error_offset;
-    *values++ = error_selector;
-    *values++ = data_offset;
-    *values++ = data_selector;
+    return {data.begin(), data.end()};
+  }
 
-    data = reinterpret_cast<uint8_t*>(values);
-    memcpy(data, &st0, 10);
-    data += 10;
-    memcpy(data, &st1, 10);
-    data += 10;
-    memcpy(data, &st2, 10);
-    data += 10;
-    memcpy(data, &st3, 10);
-    data += 10;
-    memcpy(data, &st4, 10);
-    data += 10;
-    memcpy(data, &st5, 10);
-    data += 10;
-    memcpy(data, &st6, 10);
-    data += 10;
-    memcpy(data, &st7, 10);
-    data += 10;
+  //! Reads a little-endian value of `size` bytes (at most 4) at `offset`.
+  [[nodiscard]] uint32_t Read(size_t offset, size_t size) const {
+    uint32_t value = 0;
+    for (size_t i = 0; i < size; ++i) {
+      value |= static_cast<uint32_t>(data[offset + i]) << (i * 8);
+    }
+    return value;
+  }
 
-    values = reinterpret_cast<int32_t*>(data);
-    *values = cr0_npx_state;
+  //! Writes the low `size` bytes (at most 4) of `value` at `offset`,
+  //! little-endian.
+  void Write(size_t offset, size_t size, uint32_t value) {
+    for (size_t i = 0; i < size; ++i) {
+      data[offset + i] = static_cast<uint8_t>(value >> (i * 8));
+    }
+  }
 
-    return std::move(ret);
+  //! Returns the 10 bytes of ST(index), little-endian.
+  [[nodiscard]] const uint8_t* St(uint32_t index) const {
+    return data.data() + kStRegistersOffset + index * kStRegisterStride;
+  }
+  uint8_t* St(uint32_t index) {
+    return data.data() + kStRegistersOffset + index * kStRegisterStride;
+  }
+
+  //! Returns the 16 bytes of XMM<index>, little-endian.
+  [[nodiscard]] const uint8_t* Xmm(uint32_t index) const {
+    return data.data() + kXmmRegistersOffset + index * kXmmRegisterSize;
+  }
+  uint8_t* Xmm(uint32_t index) {
+    return data.data() + kXmmRegistersOffset + index * kXmmRegisterSize;
   }
 
   friend std::ostream& operator<<(std::ostream& os,
                                   const ThreadFloatContext& context) {
-    os << std::hex << "control: " << context.control
-       << " status: " << context.status << " tag: " << context.tag
-       << " error_offset: " << context.error_offset
-       << " error_selector: " << context.error_selector
-       << " data_offset: " << context.data_offset
-       << " data_selector: " << context.data_selector << " st0: " << context.st0
-       << " st1: " << context.st1 << " st2: " << context.st2
-       << " st3: " << context.st3 << " st4: " << context.st4
-       << " st5: " << context.st5 << " st6: " << context.st6
-       << " st7: " << context.st7
-       << " cr0_npx_state: " << context.cr0_npx_state;
-    return os;
+    auto print_bytes = [&os](const uint8_t* bytes, size_t size) {
+      // Most significant byte first.
+      for (size_t i = size; i > 0; --i) {
+        os << std::setw(2) << std::setfill('0')
+           << static_cast<uint32_t>(bytes[i - 1]);
+      }
+    };
+
+    os << std::hex << "control: " << context.Read(kControlWordOffset, 2)
+       << " status: " << context.Read(kStatusWordOffset, 2)
+       << " abridged_tag: " << context.Read(kAbridgedTagWordOffset, 1)
+       << " opcode: " << context.Read(kOpcodeOffset, 2)
+       << " instruction: " << context.Read(kInstructionSelectorOffset, 2) << ":"
+       << context.Read(kInstructionOffsetOffset, 4)
+       << " operand: " << context.Read(kOperandSelectorOffset, 2) << ":"
+       << context.Read(kOperandOffsetOffset, 4)
+       << " mxcsr: " << context.Read(kMxcsrOffset, 4);
+    for (uint32_t i = 0; i < kNumStRegisters; ++i) {
+      os << " st" << i << ": ";
+      print_bytes(context.St(i), kStRegisterSize);
+    }
+    for (uint32_t i = 0; i < kNumXmmRegisters; ++i) {
+      os << " xmm" << i << ": ";
+      print_bytes(context.Xmm(i), kXmmRegisterSize);
+    }
+    return os << std::dec << std::setfill(' ');
   }
 };
 

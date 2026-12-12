@@ -100,6 +100,9 @@ class GDBBridge : public std::enable_shared_from_this<GDBBridge> {
 
   bool SendThreadStopPacket(const std::shared_ptr<Thread>& thread);
   [[nodiscard]] int32_t GetThreadIDForCommand(char command) const;
+  //! Returns the thread a "p" or "P" packet applies to, sending an error
+  //! reply and returning nullptr if there is none.
+  std::shared_ptr<Thread> GetThreadForRegisterCommand(const GDBPacket& packet);
   [[nodiscard]] std::shared_ptr<Thread> GetThreadForCommand(char command) const;
 
   void HandleQueryAttached(const GDBPacket& packet);

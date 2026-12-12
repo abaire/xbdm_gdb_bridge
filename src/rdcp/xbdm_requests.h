@@ -851,18 +851,20 @@ struct GetExtContext : public RDCPProcessedRequest {
   explicit GetExtContext(uint32_t thread_id);
 
   [[nodiscard]] bool IsOK() const override {
-    return status == StatusCode::OK_BINARY_RESPONSE;
+    return status == StatusCode::OK_BINARY_RESPONSE && context_valid;
   }
 
   void ProcessResponse(const std::shared_ptr<RDCPResponse>& response) override {
-    if (!IsOK()) {
+    if (status != StatusCode::OK_BINARY_RESPONSE) {
       return;
     }
 
-    context.Parse(response->Data());
+    context_valid = context.Parse(response->Data());
   }
 
   ThreadFloatContext context;
+  //! False if the response was too short to hold a full context.
+  bool context_valid{false};
 };
 
 /**
