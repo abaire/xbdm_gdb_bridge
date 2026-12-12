@@ -13,6 +13,11 @@ void SimulatedThread::ClearRegister(const std::string& reg_name) {
   reg.reset();
 }
 
+std::optional<uint32_t> SimulatedThread::ReadRegister(
+    const std::string& reg_name) {
+  return GetRegister(reg_name);
+}
+
 bool SimulatedThread::ContainsAddress(uint32_t address) const {
   return address >= base && address < (base + limit);
 }

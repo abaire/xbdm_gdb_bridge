@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 class ThreadContext;
 class ThreadFloatContext;
@@ -93,6 +94,14 @@ constexpr std::string_view kTargetXML =
     R"(<reg name="fooff" bitsize="4" type="int" group="float"/>)"
     R"(<reg name="fop" bitsize="4" type="int" group="float"/>)"
     "</target>";
+
+//! Encodes a 32-bit register value as GDB expects it: 8 hex digits giving the
+//! bytes in target (little-endian) order.
+std::string EncodeRegisterValue(uint32_t value);
+
+//! Decodes a 32-bit register value sent by GDB in target (little-endian) byte
+//! order. The text must be exactly 8 hex digits.
+std::optional<uint32_t> DecodeRegisterValue(std::string_view hex);
 
 std::string SerializeRegisters(
     const std::optional<ThreadContext>& context,

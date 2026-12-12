@@ -5,17 +5,57 @@
 #include "configure.h"
 #include "rdcp/types/thread_context.h"
 
+std::string EncodeRegisterValue(uint32_t value) {
+  static constexpr char kHexDigits[] = "0123456789abcdef";
+  std::string ret;
+  ret.reserve(8);
+  for (int i = 0; i < 4; ++i) {
+    auto byte = static_cast<uint8_t>(value >> (i * 8));
+    ret += kHexDigits[byte >> 4];
+    ret += kHexDigits[byte & 0x0F];
+  }
+  return ret;
+}
+
+static std::optional<uint8_t> HexDigitValue(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  if (c >= 'A' && c <= 'F') {
+    return c - 'A' + 10;
+  }
+  return std::nullopt;
+}
+
+std::optional<uint32_t> DecodeRegisterValue(std::string_view hex) {
+  if (hex.size() != 8) {
+    return std::nullopt;
+  }
+
+  uint32_t value = 0;
+  for (int i = 0; i < 4; ++i) {
+    auto high = HexDigitValue(hex[i * 2]);
+    auto low = HexDigitValue(hex[i * 2 + 1]);
+    if (!high || !low) {
+      return std::nullopt;
+    }
+    value |= static_cast<uint32_t>((*high << 4) | *low) << (i * 8);
+  }
+  return value;
+}
+
 static void AppendRegister(std::string& output,
                            const std::string& register_name,
                            const std::optional<int32_t>& value) {
-  char buffer[32] = {0};
   if (!value.has_value()) {
     output += "xxxxxxxx";
     return;
   }
 
-  snprintf(buffer, 31, "%08x", htonl(*value));
-  output += buffer;
+  output += EncodeRegisterValue(static_cast<uint32_t>(*value));
 }
 
 static void Append10ByteRegister(std::string& output,

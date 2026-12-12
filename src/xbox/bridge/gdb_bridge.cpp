@@ -561,6 +561,12 @@ void GDBBridge::HandleReadRegister(const GDBPacket& packet) {
     SendEmpty();
     return;
   }
+  if (register_index < FLOAT_REGISTER_OFFSET) {
+    // Values are sent in target byte order, as in the "g" reply.
+    gdb_->Send(
+        GDBPacket(EncodeRegisterValue(static_cast<uint32_t>(value.value()))));
+    return;
+  }
   char response[32] = {0};
   snprintf(response, 31, "%llx", value.value());
   gdb_->Send(GDBPacket(response));
@@ -583,9 +589,19 @@ void GDBBridge::HandleWriteRegister(const GDBPacket& packet) {
     return;
   }
 
+  // General registers are sent in target (little-endian) byte order.
   uint64_t value;
-  if (!MaybeParseHexInt(value, packet.Data(),
-                        index_value_split - packet.Data().begin() + 1)) {
+  if (register_index < FLOAT_REGISTER_OFFSET) {
+    std::string value_str(index_value_split + 1, packet.Data().end());
+    auto decoded = DecodeRegisterValue(value_str);
+    if (!decoded.has_value()) {
+      LOG_GDB(error) << "Failed to parse value from " << packet.DataString();
+      SendError(EINVAL);
+      return;
+    }
+    value = *decoded;
+  } else if (!MaybeParseHexInt(value, packet.Data(),
+                               index_value_split - packet.Data().begin() + 1)) {
     LOG_GDB(error) << "Failed to parse value from " << packet.DataString();
     SendError(EINVAL);
     return;
@@ -1020,6 +1036,11 @@ bool GDBBridge::SendThreadStopPacket(const std::shared_ptr<Thread>& thread) {
 }
 
 int32_t GDBBridge::GetThreadIDForCommand(char command) const {
+  // "Hg" selects the thread for every operation other than continuing, so
+  // register reads and writes ("p", "P", "G") share its selection.
+  if (command != 'c') {
+    command = 'g';
+  }
   auto registered = thread_id_for_command_.find(command);
   int32_t thread_id;
   if (registered == thread_id_for_command_.end()) {

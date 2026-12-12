@@ -78,6 +78,8 @@ class MockXBDMServer {
   void RemoveThread(uint32_t thread_id);
   void SetThreadRegister(uint32_t thread_id, const std::string& reg_name,
                          uint32_t value);
+  std::optional<uint32_t> GetThreadRegister(uint32_t thread_id,
+                                            const std::string& reg_name);
   void SuspendThread(uint32_t thread_id);
   void ResumeThread(uint32_t thread_id);
 

@@ -68,6 +68,8 @@ struct SimulatedThread {
   void SetRegister(const std::string& reg_name, uint32_t value);
   void ClearRegister(const std::string& reg_name);
   bool ContainsAddress(uint32_t address) const;
+  [[nodiscard]] std::optional<uint32_t> ReadRegister(
+      const std::string& reg_name);
 
   void Reset();
 

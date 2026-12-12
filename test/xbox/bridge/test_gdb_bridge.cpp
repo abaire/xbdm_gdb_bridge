@@ -5,12 +5,14 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 
 #include "configure_test.h"
 #include "gdb_bridge_fixture.h"
 #include "rdcp/rdcp_response_processors.h"
 #include "rdcp/xbdm_requests.h"
 #include "xbox/bridge/gdb_bridge.h"
+#include "xbox/bridge/gdb_registers.h"
 #include "xbox/bridge/gdb_xbox_interface.h"
 #include "xbox/xbdm_context.h"
 
@@ -412,6 +414,135 @@ BRIDGE_TEST_CASE(InvalidVContSendsOneReplyWithoutResuming) {
   auto reply = gdb.Receive(kReplyTimeout);
   BOOST_REQUIRE(reply.has_value());
   BOOST_TEST(reply->starts_with("T05thread:"));
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(RegisterEncodingTests)
+
+BOOST_AUTO_TEST_CASE(DecodeRegisterValueIsLittleEndian) {
+  BOOST_TEST(DecodeRegisterValue("97030000").value_or(0) == 0x397u);
+  BOOST_TEST(DecodeRegisterValue("78563412").value_or(0) == 0x12345678u);
+  BOOST_TEST(DecodeRegisterValue("EFBEADDE").value_or(0) == 0xDEADBEEFu);
+}
+
+BOOST_AUTO_TEST_CASE(DecodeRegisterValueRejectsMalformedValues) {
+  BOOST_TEST(!DecodeRegisterValue("").has_value());
+  BOOST_TEST(!DecodeRegisterValue("397").has_value());
+  BOOST_TEST(!DecodeRegisterValue("9703000000").has_value());
+  BOOST_TEST(!DecodeRegisterValue("9703000g").has_value());
+}
+
+BOOST_AUTO_TEST_CASE(EncodeRegisterValueIsLittleEndian) {
+  BOOST_TEST(EncodeRegisterValue(0x397) == "97030000");
+  BOOST_TEST(EncodeRegisterValue(0x12345678) == "78563412");
+  BOOST_TEST(EncodeRegisterValue(0) == "00000000");
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(RegisterTests, GDBBridgeFixture)
+
+namespace {
+constexpr uint32_t kEaxIndex = 0;
+constexpr uint32_t kEflagsIndex = 9;
+constexpr size_t kGeneralRegisterHexChars = 8;
+
+std::string SelectThreadPacket(uint32_t thread_id) {
+  char buffer[32];
+  snprintf(buffer, sizeof(buffer), "Hg%x", thread_id);
+  return buffer;
+}
+}  // namespace
+
+//! "P" values are in target byte order, so the register receives the value GDB
+//! means rather than its byte-swapped form.
+BRIDGE_TEST_CASE(WriteRegisterUsesTargetByteOrder) {
+  auto thread_id = server->AddThread("thread");
+  server->SetThreadRegister(thread_id, "eax", 0);
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  BOOST_REQUIRE(
+      gdb.Request(SelectThreadPacket(thread_id), kReplyTimeout).value_or("") ==
+      "OK");
+
+  auto reply = gdb.Request("P0=78563412", kReplyTimeout);
+
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(*reply == "OK");
+  BOOST_TEST(server->GetThreadRegister(thread_id, "eax").value_or(0) ==
+             0x12345678u);
+}
+
+//! "p" and "P" act on the thread selected with "Hg".
+BRIDGE_TEST_CASE(RegisterAccessUsesSelectedThread) {
+  auto first_thread = server->AddThread("first");
+  auto second_thread = server->AddThread("second");
+  server->SetThreadRegister(first_thread, "eax", 0);
+  server->SetThreadRegister(second_thread, "eax", 0);
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+
+  for (auto [thread_id, value] :
+       {std::pair{first_thread, "11000000"}, {second_thread, "22000000"}}) {
+    BOOST_REQUIRE(gdb.Request(SelectThreadPacket(thread_id), kReplyTimeout)
+                      .value_or("") == "OK");
+    BOOST_REQUIRE(
+        gdb.Request(std::string("P0=") + value, kReplyTimeout).value_or("") ==
+        "OK");
+    BOOST_TEST(gdb.Request("p0", kReplyTimeout).value_or("") == value);
+  }
+
+  BOOST_TEST(server->GetThreadRegister(first_thread, "eax").value_or(0) ==
+             0x11u);
+  BOOST_TEST(server->GetThreadRegister(second_thread, "eax").value_or(0) ==
+             0x22u);
+}
+
+//! A "p" reply carries the same encoding as the register's slot in "g".
+BRIDGE_TEST_CASE(ReadRegisterMatchesGeneralRegisters) {
+  auto thread_id = server->AddThread("thread");
+  server->SetThreadRegister(thread_id, "eax", 0x12345678);
+  server->SetThreadRegister(thread_id, "eflags", 0x297);
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  BOOST_REQUIRE(
+      gdb.Request(SelectThreadPacket(thread_id), kReplyTimeout).value_or("") ==
+      "OK");
+
+  auto registers = gdb.Request("g", kReplyTimeout);
+  BOOST_REQUIRE(registers.has_value());
+  auto eax = gdb.Request("p0", kReplyTimeout);
+  auto eflags = gdb.Request("p9", kReplyTimeout);
+
+  BOOST_REQUIRE(eax.has_value());
+  BOOST_REQUIRE(eflags.has_value());
+  BOOST_TEST(*eax == "78563412");
+  BOOST_TEST(*eflags == "97020000");
+  BOOST_TEST(*eax == registers->substr(kEaxIndex * kGeneralRegisterHexChars,
+                                       kGeneralRegisterHexChars));
+  BOOST_TEST(*eflags ==
+             registers->substr(kEflagsIndex * kGeneralRegisterHexChars,
+                               kGeneralRegisterHexChars));
+}
+
+//! A general register value that is not exactly four bytes is rejected without
+//! changing the register.
+BRIDGE_TEST_CASE(WriteRegisterRejectsShortValue) {
+  auto thread_id = server->AddThread("thread");
+  server->SetThreadRegister(thread_id, "eax", 0x11111111);
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  BOOST_REQUIRE(
+      gdb.Request(SelectThreadPacket(thread_id), kReplyTimeout).value_or("") ==
+      "OK");
+
+  auto reply = gdb.Request("P0=1234", kReplyTimeout);
+
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("E"));
+  BOOST_TEST(server->GetThreadRegister(thread_id, "eax").value_or(0) ==
+             0x11111111u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
