@@ -145,7 +145,10 @@ class XBDMDebugger {
 
   std::vector<BacktraceFrame> GuessBackTrace(uint32_t thread_id);
 
-  bool StepInstruction();
+  //! Steps the active thread by one instruction. If `resume` is false, the
+  //! thread is prepared and continued but execution is not resumed, allowing
+  //! the caller to continue other threads before calling Go().
+  bool StepInstruction(bool resume = true);
   bool StepFunction();
 
   /**

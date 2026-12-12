@@ -1,8 +1,14 @@
 #include <boost/test/unit_test.hpp>
 #include <chrono>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
 
 #include "configure_test.h"
 #include "gdb_bridge_fixture.h"
+#include "rdcp/rdcp_response_processors.h"
 #include "rdcp/xbdm_requests.h"
 #include "xbox/bridge/gdb_bridge.h"
 #include "xbox/bridge/gdb_xbox_interface.h"
@@ -23,6 +29,52 @@ uint32_t ThreadIDFromStopReply(const std::string& reply) {
   auto start = reply.find(kThreadKey);
   BOOST_REQUIRE(start != std::string::npos);
   return std::stoul(reply.substr(start + sizeof(kThreadKey) - 1), nullptr, 16);
+}
+
+//! Records the thread IDs of commands received by the mock server. Shared with
+//! the server's callbacks, which may run after a test body has completed.
+struct CommandRecorder {
+  void Record(const std::string& parameters) {
+    RDCPMapResponse params(parameters);
+    auto thread_id = params.GetOptionalDWORD("thread");
+    const std::lock_guard lock(mutex);
+    ++count;
+    if (thread_id.has_value()) {
+      thread_ids.insert(static_cast<uint32_t>(*thread_id));
+    }
+  }
+
+  uint32_t Count() {
+    const std::lock_guard lock(mutex);
+    return count;
+  }
+
+  std::set<uint32_t> ThreadIDs() {
+    const std::lock_guard lock(mutex);
+    return thread_ids;
+  }
+
+  std::mutex mutex;
+  uint32_t count{0};
+  std::set<uint32_t> thread_ids;
+};
+
+//! Begins recording the given command, replacing any existing handler.
+std::shared_ptr<CommandRecorder> RecordCommand(MockXBDMServer& server,
+                                               const std::string& command) {
+  auto recorder = std::make_shared<CommandRecorder>();
+  server.RemoveAfterCommandHandler(command);
+  server.SetAfterCommandHandler(command,
+                                [recorder](const std::string& parameters) {
+                                  recorder->Record(parameters);
+                                });
+  return recorder;
+}
+
+std::string StepCommand(const char* format, uint32_t thread_id) {
+  char buffer[32];
+  snprintf(buffer, sizeof(buffer), format, thread_id);
+  return buffer;
 }
 }  // namespace
 
@@ -233,6 +285,133 @@ BRIDGE_TEST_CASE(StepReportsSteppedThreadWithoutPolling) {
   auto extra_reply = gdb.Receive(kQuietPeriod);
   BOOST_TEST(!extra_reply.has_value(),
              "Unexpected reply " << extra_reply.value_or(""));
+}
+
+//! A thread whose trap flag is already set (e.g., by a step that was
+//! interrupted) is still continued, so the step completes and is reported.
+BRIDGE_TEST_CASE(StepWithTrapFlagAlreadySetReportsStop) {
+  server->AddThread("first");
+  auto second_thread = server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  BOOST_REQUIRE(
+      server->SimulateExecutionBreakpoint(kBreakAddress, second_thread));
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_REQUIRE(*reply == StopReplyForThread(second_thread));
+
+  static constexpr uint32_t kTrapFlag = 0x100;
+  server->SetThreadRegister(second_thread, "eflags", 0x202 | kTrapFlag);
+
+  BOOST_REQUIRE(gdb.Send(StepCommand("vCont;s:%x", second_thread)));
+  reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(*reply == StopReplyForThread(second_thread));
+}
+
+//! Stepping resumes execution exactly once. A second "go" would fail with "not
+//! stopped" or, if the step had already completed, resume the whole target.
+BRIDGE_TEST_CASE(StepResumesExecutionOnce) {
+  server->AddThread("first");
+  auto second_thread = server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  BOOST_REQUIRE(
+      server->SimulateExecutionBreakpoint(kBreakAddress, second_thread));
+  BOOST_REQUIRE(gdb.Receive(kReplyTimeout));
+
+  auto go_commands = RecordCommand(*server, "go");
+  BOOST_REQUIRE(gdb.Send(StepCommand("vCont;s:%x", second_thread)));
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(*reply == StopReplyForThread(second_thread));
+  ExpectNoPacket();
+  BOOST_TEST(go_commands->Count() == 1u);
+}
+
+//! A "c" action without a thread continues every thread that has no earlier
+//! action, identifying each by its own ID.
+BRIDGE_TEST_CASE(StepAndContinueOthersContinuesEachOtherThread) {
+  auto first_thread = server->AddThread("first");
+  auto second_thread = server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  BOOST_REQUIRE(
+      server->SimulateExecutionBreakpoint(kBreakAddress, second_thread));
+  BOOST_REQUIRE(gdb.Receive(kReplyTimeout));
+
+  auto continue_commands = RecordCommand(*server, "continue");
+  BOOST_REQUIRE(gdb.Send(StepCommand("vCont;s:%x;c", second_thread)));
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(*reply == StopReplyForThread(second_thread));
+
+  auto continued = continue_commands->ThreadIDs();
+  BOOST_TEST(continued.contains(first_thread));
+  BOOST_TEST(continued.contains(second_thread));
+  BOOST_TEST(!continued.contains(0xFFFFFFFF));
+}
+
+//! A step requested with a signal ("S sig:thread") is performed like "s".
+BRIDGE_TEST_CASE(StepWithSignalIsPerformed) {
+  server->AddThread("first");
+  auto second_thread = server->AddThread("second");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+
+  BOOST_REQUIRE(
+      server->SimulateExecutionBreakpoint(kBreakAddress, second_thread));
+  BOOST_REQUIRE(gdb.Receive(kReplyTimeout));
+
+  BOOST_REQUIRE(gdb.Send(StepCommand("vCont;S05:%x", second_thread)));
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(*reply == StopReplyForThread(second_thread));
+}
+
+//! An invalid vCont produces exactly one reply and does not resume the target.
+BRIDGE_TEST_CASE(InvalidVContSendsOneReplyWithoutResuming) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  auto go_commands = RecordCommand(*server, "go");
+  auto continue_commands = RecordCommand(*server, "continue");
+
+  struct Case {
+    const char* packet;
+    bool expect_error;
+  };
+  for (const auto& test_case :
+       {Case{"vCont;c:zz", true}, Case{"vCont;s", true}, Case{"vCont;c;", true},
+        Case{"vCont;x", false}}) {
+    BOOST_TEST_CONTEXT(test_case.packet) {
+      auto reply = gdb.Request(test_case.packet, kReplyTimeout);
+      BOOST_REQUIRE(reply.has_value());
+      if (test_case.expect_error) {
+        BOOST_TEST(reply->starts_with("E"));
+      } else {
+        BOOST_TEST(reply->empty());
+      }
+      ExpectNoPacket();
+    }
+  }
+
+  BOOST_TEST(go_commands->Count() == 0u);
+  BOOST_TEST(continue_commands->Count() == 0u);
+
+  // The target can still be resumed and interrupted normally.
+  ContinueAndExpectNoReply();
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

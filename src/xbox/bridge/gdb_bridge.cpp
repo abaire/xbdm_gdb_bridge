@@ -7,7 +7,9 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/log/trivial.hpp>
+#include <cctype>
 #include <cstdio>
+#include <set>
 
 #include "configure.h"
 #include "gdb/gdb_packet.h"
@@ -1362,89 +1364,118 @@ void GDBBridge::HandleVCont(const std::string& args) {
   if (args.empty()) {
     LOG_GDB(error) << "Unexpected empty vcont packet.";
     SendError(EBADMSG);
+    return;
   }
 
-  // Must precede any resumption of the target, as stepping resumes execution
-  // immediately and the resulting stop notifications may arrive before this
-  // handler completes.
-  MarkWaitingForStopPacket();
+  // Validate every action before resuming anything, so that a malformed packet
+  // produces a single error reply and leaves the target untouched.
+  struct Action {
+    char code;
+    //! The thread the action applies to, or -1 for every thread without an
+    //! earlier action.
+    int thread_id;
+  };
+  std::vector<Action> actions;
 
   std::vector<std::string> commands;
   boost::split(commands, args, boost::is_any_of(";"));
-
-  std::set<uint32_t> processed_threads;
-
   for (auto& command : commands) {
+    if (command.empty()) {
+      LOG_GDB(error) << "Empty action in vCont " << args;
+      SendError(EBADMSG);
+      return;
+    }
+
+    // Signals ("C sig" and "S sig") are not supported and are ignored.
+    char code = static_cast<char>(std::tolower(command.front()));
+    if (code != 'c' && code != 's') {
+      LOG_GDB(error) << "TODO: Implement vCont subcommand " << command;
+      SendEmpty();
+      return;
+    }
+
     int thread_id = -1;
     std::vector<std::string> command_params;
     boost::split(command_params, command, boost::is_any_of(":"));
-    if (command_params.size() > 1) {
+    if (command_params.size() > 1 && command_params[1] != "-1") {
       if (!MaybeParseHexInt(thread_id, command_params[1])) {
-        LOG_GDB(error) << "Failed to extract thread id from  vCont " << command;
+        LOG_GDB(error) << "Failed to extract thread id from vCont " << command;
         SendError(EBADMSG);
-        continue;
+        return;
       }
     }
-
-    if (thread_id > 0) {
-      processed_threads.insert(thread_id);
+    if (thread_id <= 0) {
+      thread_id = -1;
     }
 
-    char command_code = command.front();
-    if (command_code == 'c') {
-      if (processed_threads.empty() && thread_id <= 0) {
+    if (code == 's' && thread_id < 0) {
+      LOG_GDB(error) << "TODO: Implement vCont s with no thread arg. "
+                     << command;
+      SendError(EBADMSG);
+      return;
+    }
+
+    actions.push_back({code, thread_id});
+  }
+
+  // Must precede any resumption of the target, as the resulting stop
+  // notifications may arrive before this handler completes.
+  MarkWaitingForStopPacket();
+
+  // The leftmost action that applies to a thread is the one performed.
+  std::set<uint32_t> handled_threads;
+  for (const auto& action : actions) {
+    if (action.thread_id < 0) {
+      if (handled_threads.empty()) {
         if (!debugger_->ContinueAll()) {
-          LOG_GDB(warning) << "Failed to continue after vCont;c";
+          LOG_GDB(warning) << "Failed to continue all threads in vCont";
         }
-        continue;
-      }
-
-      if (thread_id > 0) {
-        if (!debugger_->ContinueThread(thread_id)) {
-          LOG_GDB(warning) << "Failed to continue thread " << command;
-        }
-        continue;
-      }
-
-      for (auto& thread : debugger_->Threads()) {
-        if (processed_threads.find(thread->thread_id) !=
-            processed_threads.end()) {
-          continue;
-        }
-
-        if (!debugger_->ContinueThread(thread_id)) {
-          LOG_GDB(warning) << "Failed to continue thread " << thread_id << " "
-                           << command;
-        }
-      }
-      continue;
-    }
-
-    if (command_code == 's') {
-      if (thread_id > 0) {
-        debugger_->SetActiveThread(thread_id);
-        processed_threads.insert(thread_id);
       } else {
-        LOG_GDB(error) << "TODO: Implement vCont s with no thread arg. "
-                       << command;
-        SendError(EBADMSG);
-        continue;
+        for (auto& thread : debugger_->Threads()) {
+          if (handled_threads.contains(thread->thread_id)) {
+            continue;
+          }
+          if (!debugger_->ContinueThread(thread->thread_id)) {
+            LOG_GDB(warning) << "Failed to continue thread "
+                             << thread->thread_id << " in vCont";
+          }
+        }
       }
+      // Every remaining thread has now been assigned an action.
+      break;
+    }
 
-      if (!debugger_->StepInstruction()) {
-        SendError(EFAULT);
-        continue;
+    if (!handled_threads.insert(action.thread_id).second) {
+      continue;
+    }
+
+    if (action.code == 'c') {
+      if (!debugger_->ContinueThread(action.thread_id)) {
+        LOG_GDB(warning) << "Failed to continue thread " << action.thread_id
+                         << " in vCont";
       }
       continue;
     }
 
-    LOG_GDB(error) << "TODO: Implement vCont subcommand " << command;
-    SendEmpty();
+    debugger_->SetActiveThread(action.thread_id);
+    // Execution is resumed once, below, after every thread has been handled.
+    if (!debugger_->StepInstruction(false)) {
+      LOG_GDB(error) << "Failed to step thread " << action.thread_id;
+      CancelWaitingForStopPacket();
+      SendError(EFAULT);
+      return;
+    }
   }
 
   if (!debugger_->Go()) {
     LOG_GDB(warning) << "Go failed in vCont handler.";
   }
+}
+
+void GDBBridge::CancelWaitingForStopPacket() {
+  const std::lock_guard lock(stop_packet_lock_);
+  ++stop_generation_;
+  waiting_on_stop_packet_.store(false);
 }
 
 void GDBBridge::MarkWaitingForStopPacket() {
