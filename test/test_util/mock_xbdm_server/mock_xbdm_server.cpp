@@ -1275,6 +1275,16 @@ void MockXBDMServer::SetThreadRegister(uint32_t thread_id,
   }
 }
 
+std::optional<uint32_t> MockXBDMServer::GetThreadRegister(
+    uint32_t thread_id, const std::string& reg_name) {
+  std::lock_guard lock(state_mutex_);
+  auto it = state_.threads.find(thread_id);
+  if (it == state_.threads.end()) {
+    return std::nullopt;
+  }
+  return it->second.ReadRegister(reg_name);
+}
+
 void MockXBDMServer::SuspendThread(uint32_t thread_id) {
   std::lock_guard lock(state_mutex_);
   auto it = state_.threads.find(thread_id);
