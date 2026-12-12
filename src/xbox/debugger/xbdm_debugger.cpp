@@ -1270,7 +1270,7 @@ ExecutionState XBDMDebugger::CurrentKnownState() {
   return state_;
 }
 
-bool XBDMDebugger::StepInstruction() {
+bool XBDMDebugger::StepInstruction(bool resume) {
   auto thread = ActiveThread();
   if (!thread) {
     LOG_DEBUGGER(error) << "StepInstruction called with no active thread.";
@@ -1317,7 +1317,7 @@ bool XBDMDebugger::StepInstruction() {
     return false;
   }
 
-  if (!Go()) {
+  if (resume && !Go()) {
     return false;
   }
 

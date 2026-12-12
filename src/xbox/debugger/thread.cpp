@@ -158,12 +158,10 @@ bool Thread::StepInstruction(XBDMContext& ctx) {
     return false;
   }
 
+  // If the trap flag is already set (e.g., a previous step was interrupted),
+  // the thread only needs to be continued.
   uint32_t new_flags = flags.value() | TRAP_FLAG;
-  if (new_flags == flags) {
-    return true;
-  }
-
-  {
+  if (new_flags != flags) {
     ThreadContext new_context(context.value());
     new_context.eflags = new_flags;
     auto request = std::make_shared<::SetContext>(thread_id, new_context);

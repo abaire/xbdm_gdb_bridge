@@ -1267,6 +1267,11 @@ void MockXBDMServer::SetThreadRegister(uint32_t thread_id,
   auto it = state_.threads.find(thread_id);
   if (it != state_.threads.end()) {
     it->second.SetRegister(reg_name, value);
+    // Explicitly setting the trap flag means the thread will stop after one
+    // instruction once continued, as with "setcontext".
+    if (reg_name == "eflags") {
+      it->second.single_step_pending = (value & kTrapFlag) != 0;
+    }
   }
 }
 

@@ -124,6 +124,9 @@ class GDBBridge : public std::enable_shared_from_this<GDBBridge> {
   void OnException(const std::shared_ptr<NotificationException>&);
 
   void MarkWaitingForStopPacket();
+  //! Abandons a wait started by MarkWaitingForStopPacket (e.g., because the
+  //! target could not be resumed).
+  void CancelWaitingForStopPacket();
 
   //! Sends a stop packet for the debugger's active thread if GDB is still
   //! waiting on one after a stop with the given generation.
