@@ -80,6 +80,10 @@ class MockXBDMServer {
                          uint32_t value);
   std::optional<uint32_t> GetThreadRegister(uint32_t thread_id,
                                             const std::string& reg_name);
+  //! Gets/sets the extended (FXSAVE) context returned by "getextcontext".
+  std::vector<uint8_t> GetThreadExtContext(uint32_t thread_id);
+  void SetThreadExtContext(uint32_t thread_id,
+                           const std::vector<uint8_t>& context);
   void SuspendThread(uint32_t thread_id);
   void ResumeThread(uint32_t thread_id);
 
@@ -316,6 +320,8 @@ class MockXBDMServer {
   bool HandleContinue(ClientTransport& client, const std::string& parameters);
   bool HandleDebugger(ClientTransport& client, const std::string& parameters);
   bool HandleGetContext(ClientTransport& client, const std::string& parameters);
+  bool HandleGetExtContext(ClientTransport& client,
+                           const std::string& parameters);
   bool HandleGetMem2(ClientTransport& client, const std::string& parameters);
   bool HandleSetMem(ClientTransport& client, const std::string& parameters);
   bool HandleSetContext(ClientTransport& client, const std::string& parameters);

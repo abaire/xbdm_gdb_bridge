@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <boost/test/unit_test.hpp>
 #include <chrono>
 #include <cstdio>
@@ -6,10 +7,12 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "configure_test.h"
 #include "gdb_bridge_fixture.h"
 #include "rdcp/rdcp_response_processors.h"
+#include "rdcp/types/thread_context.h"
 #include "rdcp/xbdm_requests.h"
 #include "xbox/bridge/gdb_bridge.h"
 #include "xbox/bridge/gdb_registers.h"
@@ -439,6 +442,80 @@ BOOST_AUTO_TEST_CASE(EncodeRegisterValueIsLittleEndian) {
   BOOST_TEST(EncodeRegisterValue(0) == "00000000");
 }
 
+namespace {
+//! Sets ST(index) to the 80-bit value with the given sign/exponent and
+//! mantissa.
+void SetStRegister(ThreadFloatContext& context, uint32_t index,
+                   uint16_t sign_exponent, uint64_t mantissa) {
+  auto* raw = context.St(index);
+  for (int i = 0; i < 8; ++i) {
+    raw[i] = static_cast<uint8_t>(mantissa >> (i * 8));
+  }
+  raw[8] = static_cast<uint8_t>(sign_exponent);
+  raw[9] = static_cast<uint8_t>(sign_exponent >> 8);
+}
+}  // namespace
+
+//! The full tag word is built per physical register, using TOP to find each
+//! register's stack slot and classifying the value as GDB does.
+BOOST_AUTO_TEST_CASE(FullTagWordClassifiesPhysicalRegisters) {
+  ThreadFloatContext context;
+  // TOP = 2, so ST(0) is physical register 2.
+  context.Write(ThreadFloatContext::kStatusWordOffset, 2, 2 << 11);
+  // Physical registers 2-5 are in use.
+  context.Write(ThreadFloatContext::kAbridgedTagWordOffset, 1, 0x3C);
+  SetStRegister(context, 0, 0x3FFF, 0x8000000000000000ULL);  // 1.0: valid
+  SetStRegister(context, 1, 0, 0);                           // zero
+  SetStRegister(context, 2, 0, 1);                           // denormal
+  SetStRegister(context, 3, 0x7FFF, 0xC000000000000000ULL);  // NaN
+  // Stale contents of an empty register are ignored.
+  SetStRegister(context, 4, 0x3FFF, 0x8000000000000000ULL);
+
+  // Physical: 7=empty 6=empty 5=special 4=special 3=zero 2=valid 1,0=empty
+  BOOST_TEST(FullTagWord(context) == 0xFA4F);
+}
+
+BOOST_AUTO_TEST_CASE(AbridgedTagWordMarksNonEmptyRegisters) {
+  BOOST_TEST(AbridgedTagWord(0xFA4F) == 0x3C);
+  BOOST_TEST(AbridgedTagWord(0xFFFF) == 0);
+  BOOST_TEST(AbridgedTagWord(0x0000) == 0xFF);
+}
+
+//! The "g" reply follows GDB's i386 layout with SSE.
+BOOST_AUTO_TEST_CASE(SerializeRegistersUsesGDBLayout) {
+  ThreadContext context;
+  context.eax = 0x11223344;
+  ThreadFloatContext float_context;
+  float_context.Write(ThreadFloatContext::kControlWordOffset, 2, 0x037F);
+  float_context.Write(ThreadFloatContext::kMxcsrOffset, 4, 0x1F80);
+  SetStRegister(float_context, 0, 0x3FFF, 0x8000000000000000ULL);
+  float_context.Xmm(0)[0] = 0xAB;
+
+  auto registers = SerializeRegisters(context, float_context);
+
+  // 16 x 4 general, 8 x 10 ST, 8 x 4 FPU control, 8 x 16 XMM, 4 MXCSR.
+  BOOST_TEST(registers.size() == 308 * 2);
+  BOOST_TEST(registers.substr(0, 8) == "44332211");
+  // Segment registers are not provided by XBDM.
+  BOOST_TEST(registers.substr(10 * 8, 6 * 8) == std::string(48, 'x'));
+  BOOST_TEST(registers.substr(64 * 2, 20) == "0000000000000080ff3f");
+  BOOST_TEST(registers.substr(144 * 2, 8) == "7f030000");
+  BOOST_TEST(registers.substr(176 * 2, 32) ==
+             "ab000000000000000000000000000000");
+  BOOST_TEST(registers.substr(304 * 2, 8) == "801f0000");
+}
+
+//! Without an extended context every FPU/SSE register is unavailable.
+BOOST_AUTO_TEST_CASE(SerializeRegistersWithoutFloatContext) {
+  ThreadContext context;
+  context.eax = 0;
+
+  auto registers = SerializeRegisters(context, std::nullopt);
+
+  BOOST_TEST(registers.size() == 308 * 2);
+  BOOST_TEST(registers.substr(64 * 2) == std::string((308 - 64) * 2, 'x'));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(RegisterTests, GDBBridgeFixture)
@@ -524,6 +601,197 @@ BRIDGE_TEST_CASE(ReadRegisterMatchesGeneralRegisters) {
   BOOST_TEST(*eflags ==
              registers->substr(kEflagsIndex * kGeneralRegisterHexChars,
                                kGeneralRegisterHexChars));
+}
+
+namespace {
+//! Connects GDB and selects the thread the connection halted, returning its
+//! id. Only stopped threads report an extended context.
+uint32_t ConnectAndSelectHaltedThread(GDBBridgeFixture& fixture) {
+  fixture.ConnectGDB();
+  auto reply = fixture.gdb.Request("?", GDBBridgeFixture::kConnectReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  auto start = reply->find("thread:");
+  BOOST_REQUIRE(start != std::string::npos);
+  start += 7;
+  auto end = reply->find(';', start);
+  auto thread_id = static_cast<uint32_t>(
+      std::stoul(reply->substr(start, end - start), nullptr, 16));
+  BOOST_REQUIRE(fixture.gdb
+                    .Request(SelectThreadPacket(thread_id),
+                             GDBBridgeFixture::kReplyTimeout)
+                    .value_or("") == "OK");
+  return thread_id;
+}
+}  // namespace
+
+//! Float registers are read from the FXSAVE image, and "p" matches "g".
+BRIDGE_TEST_CASE(ReadFloatRegisters) {
+  server->AddThread("thread");
+  auto thread_id = ConnectAndSelectHaltedThread(*this);
+  auto ext = server->GetThreadExtContext(thread_id);
+  // ST(0) = 1.0, xmm1 has a marker byte, FCW 0x037F, MXCSR 0x1F80.
+  const uint8_t st0[] = {0, 0, 0, 0, 0, 0, 0, 0x80, 0xFF, 0x3F};
+  std::copy(std::begin(st0), std::end(st0), ext.begin() + 32);
+  ext[176] = 0xAB;
+  ext[0] = 0x7F;
+  ext[1] = 0x03;
+  ext[24] = 0x80;
+  ext[25] = 0x1F;
+  server->SetThreadExtContext(thread_id, ext);
+
+  auto registers = gdb.Request("g", kReplyTimeout);
+  BOOST_REQUIRE(registers.has_value());
+  BOOST_REQUIRE(registers->size() == 308 * 2);
+
+  BOOST_TEST(registers->substr(64 * 2, 20) == "0000000000000080ff3f");
+  BOOST_TEST(gdb.Request("p10", kReplyTimeout).value_or("") ==
+             registers->substr(64 * 2, 20));
+  BOOST_TEST(gdb.Request("p18", kReplyTimeout).value_or("") == "7f030000");
+  BOOST_TEST(gdb.Request("p21", kReplyTimeout).value_or("") ==
+             "ab000000000000000000000000000000");
+  BOOST_TEST(gdb.Request("p28", kReplyTimeout).value_or("") == "801f0000");
+  BOOST_TEST(gdb.Request("p28", kReplyTimeout).value_or("") ==
+             registers->substr(304 * 2, 8));
+}
+
+namespace {
+//! Returns the offsets at which two contexts differ.
+std::vector<size_t> DifferingOffsets(const std::vector<uint8_t>& a,
+                                     const std::vector<uint8_t>& b) {
+  std::vector<size_t> ret;
+  for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+    if (a[i] != b[i]) {
+      ret.push_back(i);
+    }
+  }
+  return ret;
+}
+
+std::vector<size_t> Range(size_t start, size_t end) {
+  std::vector<size_t> ret;
+  for (auto i = start; i < end; ++i) {
+    ret.push_back(i);
+  }
+  return ret;
+}
+}  // namespace
+
+//! Writing a float register changes only that register's bytes of the
+//! FXSAVE image.
+BRIDGE_TEST_CASE(WriteFloatRegistersChangesOnlyTheirBytes) {
+  server->AddThread("thread");
+  auto thread_id = ConnectAndSelectHaltedThread(*this);
+  auto original = server->GetThreadExtContext(thread_id);
+  // Fill the image so that unintended writes are detectable.
+  for (size_t i = 0; i < original.size(); ++i) {
+    original[i] = static_cast<uint8_t>(i * 7 + 1);
+  }
+  server->SetThreadExtContext(thread_id, original);
+
+  struct Case {
+    std::string packet;
+    size_t offset;
+    std::vector<uint8_t> bytes;
+  };
+  const Case cases[] = {
+      // st0 = 1.0
+      {"P10=0000000000000080ff3f", 32, {0, 0, 0, 0, 0, 0, 0, 0x80, 0xFF, 0x3F}},
+      // st7
+      {"P17=0102030405060708090a",
+       32 + 7 * 16,
+       {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}},
+      // xmm7
+      {"P27=101112131415161718191a1b1c1d1e1f",
+       160 + 7 * 16,
+       {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B,
+        0x1C, 0x1D, 0x1E, 0x1F}},
+      // fctrl is 16 bits in the image.
+      {"P18=7f030000", 0, {0x7F, 0x03}},
+      // ftag is converted to the abridged form.
+      {"P1a=4ffa0000", 4, {0x3C}},
+      // mxcsr
+      {"P28=801f0000", 24, {0x80, 0x1F, 0, 0}},
+  };
+
+  for (const auto& test_case : cases) {
+    BOOST_TEST_CONTEXT(test_case.packet) {
+      auto before = server->GetThreadExtContext(thread_id);
+      BOOST_TEST(gdb.Request(test_case.packet, kReplyTimeout).value_or("") ==
+                 "OK");
+      auto after = server->GetThreadExtContext(thread_id);
+
+      std::vector<uint8_t> written(
+          after.begin() + static_cast<long>(test_case.offset),
+          after.begin() +
+              static_cast<long>(test_case.offset + test_case.bytes.size()));
+      BOOST_TEST(written == test_case.bytes, boost::test_tools::per_element());
+      auto changed = DifferingOffsets(before, after);
+      auto allowed =
+          Range(test_case.offset, test_case.offset + test_case.bytes.size());
+      for (auto offset : changed) {
+        BOOST_TEST_CONTEXT("offset " << offset) {
+          BOOST_TEST(std::count(allowed.begin(), allowed.end(), offset) == 1);
+        }
+      }
+    }
+  }
+}
+
+//! "fop" holds only the low 11 bits of its field; the reserved bits above it
+//! are preserved, as GDB does.
+BRIDGE_TEST_CASE(WriteFopPreservesReservedBits) {
+  server->AddThread("thread");
+  auto thread_id = ConnectAndSelectHaltedThread(*this);
+  auto original = server->GetThreadExtContext(thread_id);
+  original[6] = 0x00;
+  original[7] = 0xA8;
+  server->SetThreadExtContext(thread_id, original);
+
+  BOOST_TEST(gdb.Request("P1f=ffff0000", kReplyTimeout).value_or("") == "OK");
+
+  auto after = server->GetThreadExtContext(thread_id);
+  BOOST_TEST(after[6] == 0xFF);
+  BOOST_TEST(after[7] == 0xAF);
+  BOOST_TEST(gdb.Request("p1f", kReplyTimeout).value_or("") == "ff070000");
+}
+
+//! A float register value of the wrong size, or a register XBDM cannot set,
+//! is rejected without changing the context.
+BRIDGE_TEST_CASE(WriteRegisterRejectsInvalidFloatAndSegmentWrites) {
+  server->AddThread("thread");
+  auto thread_id = ConnectAndSelectHaltedThread(*this);
+  auto original = server->GetThreadExtContext(thread_id);
+
+  for (const char* packet : {"P10=0000000000000080", "P20=00", "P18=7f03",
+                             "Pa=08000000", "P29=00000000"}) {
+    BOOST_TEST_CONTEXT(packet) {
+      auto reply = gdb.Request(packet, kReplyTimeout);
+      BOOST_REQUIRE(reply.has_value());
+      BOOST_TEST(reply->starts_with("E"));
+    }
+  }
+  BOOST_TEST(server->GetThreadExtContext(thread_id) == original,
+             boost::test_tools::per_element());
+}
+
+//! If XBDM does not provide the extended context, float registers are
+//! reported as unavailable rather than failing the whole read.
+BRIDGE_TEST_CASE(UnavailableFloatContextIsReportedAsUnavailable) {
+  server->AddThread("thread");
+  ConnectAndSelectHaltedThread(*this);
+  server->SetCommandHandler(
+      "getextcontext", [this](ClientTransport& client, const std::string&) {
+        server->SendResponse(client, ERR_NOT_STOPPED, "not stopped");
+        return true;
+      });
+
+  auto registers = gdb.Request("g", kReplyTimeout);
+  auto st0 = gdb.Request("p10", kReplyTimeout);
+
+  BOOST_REQUIRE(registers.has_value());
+  BOOST_TEST(registers->substr(0, 8) != "xxxxxxxx");
+  BOOST_TEST(registers->substr(64 * 2) == std::string((308 - 64) * 2, 'x'));
+  BOOST_TEST(st0.value_or("") == std::string(20, 'x'));
 }
 
 //! A general register value that is not exactly four bytes is rejected without

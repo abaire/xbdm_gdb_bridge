@@ -64,7 +64,13 @@ struct SimulatedThread {
   std::optional<uint32_t> esi;
   std::optional<uint32_t> cr0_npx_state;
 
+  //! The extended (FXSAVE) context returned by "getextcontext".
+  std::vector<uint8_t> ext_context{DefaultExtContext()};
+
  public:
+  //! Returns the initial FPU/SSE state observed on xemu.
+  static std::vector<uint8_t> DefaultExtContext();
+
   void SetRegister(const std::string& reg_name, uint32_t value);
   void ClearRegister(const std::string& reg_name);
   bool ContainsAddress(uint32_t address) const;

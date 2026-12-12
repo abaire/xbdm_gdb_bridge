@@ -62,6 +62,19 @@ std::optional<uint32_t>& SimulatedThread::GetRegister(
   assert(!"Invalid register name");
 }
 
+std::vector<uint8_t> SimulatedThread::DefaultExtContext() {
+  // Control word 0x023F, empty register stack, MXCSR 0x1FA0, MXCSR mask
+  // 0xFFFF.
+  std::vector<uint8_t> context(512, 0);
+  context[0] = 0x3F;
+  context[1] = 0x02;
+  context[24] = 0xA0;
+  context[25] = 0x1F;
+  context[28] = 0xFF;
+  context[29] = 0xFF;
+  return context;
+}
+
 void SimulatedThread::Reset() {
   eip = start;
 
@@ -78,6 +91,8 @@ void SimulatedThread::Reset() {
 
   eflags = 0xFFFFFFFF;
   cr0_npx_state = 0x00CAFE00;
+
+  ext_context = DefaultExtContext();
 }
 
 void MockXboxState::ResetThreadStates() {
