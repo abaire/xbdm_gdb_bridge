@@ -117,6 +117,116 @@ BRIDGE_TEST_CASE(InterruptReportsStop) {
   BOOST_TEST(reply->starts_with("T05thread:"));
 }
 
+//! Stepping a thread that does not exist fails without resuming the target or
+//! changing the thread that is reported as stopped.
+BRIDGE_TEST_CASE(StepUnknownThreadSendsError) {
+  server->AddThread("thread");
+  ConnectGDB();
+  auto stop_reply = gdb.Request("?", kConnectReplyTimeout);
+  BOOST_REQUIRE(stop_reply.has_value());
+  auto go_commands = RecordCommand(*server, "go");
+
+  auto reply = gdb.Request("vCont;s:7ff0", kReplyTimeout);
+
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("E"));
+  ExpectNoPacket();
+  BOOST_TEST(go_commands->Count() == 0u);
+  BOOST_TEST(gdb.Request("?", kReplyTimeout).value_or("") == *stop_reply);
+}
+
+//! If XBDM refuses to resume a stopped target, GDB receives an error instead of
+//! waiting for a stop that will never occur.
+BRIDGE_TEST_CASE(ResumeFailureSendsError) {
+  server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  server->SetCommandHandler(
+      "go", [this](ClientTransport& client, const std::string&) {
+        server->SendResponse(client, ERR_UNEXPECTED, "go failed");
+        return true;
+      });
+
+  BOOST_REQUIRE(gdb.Send("vCont;c"));
+  auto reply = gdb.Receive(kReplyTimeout);
+
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("E"));
+  ExpectNoPacket();
+}
+
+//! An interrupt that arrives after the stop has already been reported (e.g., a
+//! breakpoint that raced GDB's interrupt) produces no second stop reply and
+//! does not halt the target.
+BRIDGE_TEST_CASE(InterruptAfterStopReportedIsIgnored) {
+  auto thread_id = server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+  BOOST_REQUIRE(server->SimulateExecutionBreakpoint(kBreakAddress, thread_id));
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_REQUIRE(*reply == StopReplyForThread(thread_id));
+  auto halts = RecordCommand(*server, "halt");
+
+  BOOST_REQUIRE(gdb.SendInterrupt());
+
+  ExpectNoPacket();
+  BOOST_TEST(halts->Count() == 0);
+  // The next request receives its own reply rather than a stale stop reply.
+  BOOST_TEST(gdb.Request("qC", kReplyTimeout).value_or("").starts_with("QC"));
+}
+
+//! If the target is running although no stop is awaited (e.g., it was resumed
+//! by another XBDM client), an interrupt still halts it and reports the stop.
+BRIDGE_TEST_CASE(InterruptWhileRunningWithoutPendingStopHalts) {
+  server->AddThread("thread");
+  ConnectGDB();
+  auto stop_reply = gdb.Request("?", kConnectReplyTimeout);
+  BOOST_REQUIRE(stop_reply.has_value());
+  // Resume the target as another debugger would: continue the halted thread,
+  // then resume execution.
+  auto continue_thread =
+      std::make_shared<Continue>(ThreadIDFromStopReply(*stop_reply));
+  interface->Context()->SendCommandSync(continue_thread);
+  BOOST_REQUIRE(continue_thread->IsOK());
+  auto go = std::make_shared<Go>();
+  interface->Context()->SendCommandSync(go);
+  BOOST_REQUIRE(go->IsOK());
+  BOOST_REQUIRE(server->GetExecutionState() == S_STARTED);
+
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  auto reply = gdb.Receive(kReplyTimeout);
+
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("T05thread:"));
+  BOOST_TEST(server->GetExecutionState() == S_STOPPED);
+  ExpectNoPacket();
+}
+
+//! If an interrupt fails to halt the target, GDB receives a single error reply,
+//! which it treats as the stop, and no stop reply follows later.
+BRIDGE_TEST_CASE(InterruptHaltFailureSendsOnlyAnError) {
+  auto thread_id = server->AddThread("thread");
+  ConnectGDB();
+  BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
+  server->SetCommandHandler(
+      "halt", [this](ClientTransport& client, const std::string&) {
+        server->SendResponse(client, ERR_UNEXPECTED, "halt failed");
+        return true;
+      });
+
+  BOOST_REQUIRE(gdb.SendInterrupt());
+  auto reply = gdb.Receive(kReplyTimeout);
+  BOOST_REQUIRE(reply.has_value());
+  BOOST_TEST(reply->starts_with("E"));
+
+  server->RemoveCommandHandler("halt");
+  BOOST_REQUIRE(server->SimulateExecutionBreakpoint(kBreakAddress, thread_id));
+  ExpectNoPacket();
+}
+
 //! A breakpoint reports the thread named by the break notification without
 //! interrogating other threads.
 BRIDGE_TEST_CASE(BreakpointReportsBreakingThreadWithoutPolling) {
@@ -892,6 +1002,7 @@ BRIDGE_TEST_CASE(InterruptAfterReconnectAfterInterrupt) {
 
   ReconnectGDB();
   BOOST_REQUIRE(gdb.Request("?", kConnectReplyTimeout));
+  ContinueAndExpectNoReply();
   BOOST_REQUIRE(gdb.SendInterrupt());
   auto reply = gdb.Receive(kReplyTimeout);
   BOOST_REQUIRE(reply.has_value());

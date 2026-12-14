@@ -2,6 +2,7 @@
 #define XBDM_GDB_BRIDGE_THREAD_CONTEXT_H
 
 #include <array>
+#include <cassert>
 #include <cinttypes>
 #include <cstring>
 #include <iomanip>
@@ -180,6 +181,7 @@ struct ThreadFloatContext {
 
   //! Reads a little-endian value of `size` bytes (at most 4) at `offset`.
   [[nodiscard]] uint32_t Read(size_t offset, size_t size) const {
+    assert(size <= 4 && offset + size <= kSize);
     uint32_t value = 0;
     for (size_t i = 0; i < size; ++i) {
       value |= static_cast<uint32_t>(data[offset + i]) << (i * 8);
@@ -190,6 +192,7 @@ struct ThreadFloatContext {
   //! Writes the low `size` bytes (at most 4) of `value` at `offset`,
   //! little-endian.
   void Write(size_t offset, size_t size, uint32_t value) {
+    assert(size <= 4 && offset + size <= kSize);
     for (size_t i = 0; i < size; ++i) {
       data[offset + i] = static_cast<uint8_t>(value >> (i * 8));
     }
@@ -197,17 +200,21 @@ struct ThreadFloatContext {
 
   //! Returns the 10 bytes of ST(index), little-endian.
   [[nodiscard]] const uint8_t* St(uint32_t index) const {
+    assert(index < kNumStRegisters);
     return data.data() + kStRegistersOffset + index * kStRegisterStride;
   }
   uint8_t* St(uint32_t index) {
+    assert(index < kNumStRegisters);
     return data.data() + kStRegistersOffset + index * kStRegisterStride;
   }
 
   //! Returns the 16 bytes of XMM<index>, little-endian.
   [[nodiscard]] const uint8_t* Xmm(uint32_t index) const {
+    assert(index < kNumXmmRegisters);
     return data.data() + kXmmRegistersOffset + index * kXmmRegisterSize;
   }
   uint8_t* Xmm(uint32_t index) {
+    assert(index < kNumXmmRegisters);
     return data.data() + kXmmRegistersOffset + index * kXmmRegisterSize;
   }
 

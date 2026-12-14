@@ -1,5 +1,6 @@
 #include "gdb_registers.h"
 
+#include <cassert>
 #include <cstring>
 
 #include "rdcp/types/thread_context.h"
@@ -37,10 +38,11 @@ std::optional<uint8_t> HexDigitValue(char c) {
 //! Decodes exactly `size` bytes from `hex`, in the order given. `bytes` is
 //! left unchanged on failure.
 bool DecodeBytes(std::string_view hex, uint8_t* bytes, size_t size) {
+  uint8_t decoded[16];
+  assert(size <= sizeof(decoded));
   if (hex.size() != size * 2) {
     return false;
   }
-  uint8_t decoded[16];
   for (size_t i = 0; i < size; ++i) {
     auto high = HexDigitValue(hex[i * 2]);
     auto low = HexDigitValue(hex[i * 2 + 1]);
