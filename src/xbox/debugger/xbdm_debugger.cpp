@@ -89,10 +89,22 @@ bool XBDMDebugger::Attach() {
     WaitForStateNotIn(unsafe_states, kAttachSafeStateMaxWaitMilliseconds);
   }
 
+  // Unregistering a handler does not wait for a notification that is already
+  // being dispatched to it, which may then outlive this debugger, so the
+  // handler must not retain a raw pointer.
+  auto weak_this = weak_from_this();
+  if (weak_this.expired()) {
+    LOG_DEBUGGER(error) << "XBDMDebugger must be owned by a shared_ptr.";
+    return false;
+  }
   context_->UnregisterNotificationHandler(notification_handler_id_);
   notification_handler_id_ = context_->RegisterNotificationHandler(
-      [this](const std::shared_ptr<XBDMNotification>& notification,
-             XBDMContext&) { OnNotification(notification); });
+      [weak_this](const std::shared_ptr<XBDMNotification>& notification,
+                  XBDMContext&) {
+        if (auto debugger = weak_this.lock()) {
+          debugger->OnNotification(notification);
+        }
+      });
 
   if (!RequestDebugNotifications(address.Port(), context_)) {
     context_->UnregisterNotificationHandler(notification_handler_id_);

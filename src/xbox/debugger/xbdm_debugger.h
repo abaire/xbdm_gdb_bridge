@@ -33,7 +33,9 @@ struct NotificationWatchpoint;
 struct NotificationSingleStep;
 struct NotificationException;
 
-class XBDMDebugger {
+//! Must be owned by a std::shared_ptr, as notifications are delivered to it
+//! through a weak reference.
+class XBDMDebugger : public std::enable_shared_from_this<XBDMDebugger> {
  public:
   static constexpr uint32_t kDefaultHaltAllMaxWaitMilliseconds = 250;
   //! How long HaltAll waits after the target stops for a thread-specific

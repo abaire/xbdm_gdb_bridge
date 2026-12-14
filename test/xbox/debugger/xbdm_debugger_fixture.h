@@ -28,7 +28,7 @@ struct XBDMDebuggerFixture {
                                              select_thread_);
     select_thread_->Start();
 
-    debugger = std::make_unique<XBDMDebugger>(context_);
+    debugger = std::make_shared<XBDMDebugger>(context_);
   }
 
   ~XBDMDebuggerFixture() {
@@ -78,7 +78,7 @@ struct XBDMDebuggerFixture {
   }
 
   std::unique_ptr<MockXBDMServer> server;
-  std::unique_ptr<XBDMDebugger> debugger;
+  std::shared_ptr<XBDMDebugger> debugger;
   uint16_t port = 0;
 
   std::shared_ptr<XBDMContext> context_;
