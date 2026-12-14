@@ -697,6 +697,19 @@ struct ActiveThreadResolutionFixture : XBDMDebuggerFixture {
     return ret;
   }
 
+  //! Records the number of "isstopped" requests made for each thread by the
+  //! time the given command is processed. Empty until it is processed.
+  std::shared_ptr<std::map<uint32_t, uint32_t>> RecordIsStoppedRequestsAt(
+      const std::string& command) {
+    auto ret = std::make_shared<std::map<uint32_t, uint32_t>>();
+    server->SetAfterCommandHandler(command,
+                                   [state = state_, ret](const std::string&) {
+                                     const std::lock_guard lock(state->mutex);
+                                     *ret = state->isstopped_requests;
+                                   });
+    return ret;
+  }
+
   void StopTarget() {
     auto stop = std::make_shared<Stop>();
     context_->SendCommandSync(stop);
@@ -867,6 +880,47 @@ DEBUGGER_TEST_CASE(HaltAllResumingIfNeededAfterStopCommandHaltsThread) {
   BOOST_REQUIRE(active_thread);
   BOOST_TEST(active_thread->stopped);
   BOOST_TEST(server->GetExecutionState() == S_STOPPED);
+}
+
+//! After resuming to apply a deferred halt, the halted thread is taken from
+//! the resulting break notification rather than by polling every thread, so
+//! the notifications have been processed by the time the halt is reported.
+DEBUGGER_TEST_CASE(HaltAllResumingIfNeededAfterStopWaitsForBreak) {
+  Bootup();
+  server->AddThread("first_thread");
+  server->AddThread("second_thread");
+  ConnectAndObserve();
+  StopTarget();
+  AwaitQuiescence();
+
+  // The "halt" is processed after the initial search for a stopped thread and
+  // before the resume.
+  auto isstopped_at_resume = RecordIsStoppedRequestsAt("halt");
+
+  BOOST_REQUIRE(debugger->HaltAllResumingIfNeeded());
+  // The debugger's break handler continues after making the thread active, and
+  // must finish before the fixture is torn down.
+  BOOST_REQUIRE(AwaitBreakpointNotifications(1));
+
+  auto active_thread = debugger->ActiveThread();
+  BOOST_REQUIRE(active_thread);
+  BOOST_TEST(active_thread->stopped);
+  // Only the halted thread is queried after resuming, and only once, by the
+  // break notification handler fetching its stop reason.
+  BOOST_REQUIRE(!isstopped_at_resume->empty());
+  for (const auto& thread : debugger->Threads()) {
+    auto thread_id = thread->thread_id;
+    BOOST_TEST_CONTEXT("thread " << thread_id) {
+      auto before = (*isstopped_at_resume)[thread_id];
+      auto after = IsStoppedRequests(thread_id);
+      if (thread_id == active_thread->thread_id) {
+        BOOST_TEST(after - before <= 1u);
+      } else {
+        BOOST_TEST(after == before);
+      }
+    }
+  }
+  BOOST_TEST(debugger->CurrentKnownState() == S_STOPPED);
 }
 
 //! XBDM defers a "halt" requested while execution is stopped until execution

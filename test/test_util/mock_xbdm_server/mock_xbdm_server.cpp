@@ -895,6 +895,10 @@ void MockXBDMServer::CompletePendingSingleSteps() {
   // "singlestep" notification, and reports a "singlestep" stop reason via
   // "isstopped".
   std::lock_guard lock(state_mutex_);
+  // A halt applied when execution resumed has already stopped it again.
+  if (state_.execution_state != S_STARTED) {
+    return;
+  }
   std::vector<SimulatedThread*> stepped;
   for (auto& [id, thread] : state_.threads) {
     // Threads that have not been continued remain stopped.

@@ -344,6 +344,21 @@ void XBDMDebugger::ResolveActiveThreadIfNeeded() {
   active_thread_condition_variable_.notify_all();
 }
 
+uint32_t XBDMDebugger::StopCount() {
+  const std::lock_guard lock(threads_lock_);
+  return stop_count_;
+}
+
+bool XBDMDebugger::WaitForActiveThreadAfterStop(
+    uint32_t stop_count, uint32_t max_wait_milliseconds) {
+  std::unique_lock lock(threads_lock_);
+  return active_thread_condition_variable_.wait_for(
+      lock, std::chrono::milliseconds(max_wait_milliseconds),
+      [this, stop_count] {
+        return stop_count_ != stop_count && !active_thread_unresolved_;
+      });
+}
+
 bool XBDMDebugger::WaitForActiveThreadResolution(
     uint32_t max_wait_milliseconds) {
   std::unique_lock lock(threads_lock_);
@@ -646,6 +661,9 @@ void XBDMDebugger::OnExecutionStateChanged(
     // HaltAll) that explicitly sets the active thread is not overridden.
     const std::lock_guard lock(threads_lock_);
     active_thread_unresolved_ = msg->state == ExecutionState::S_STOPPED;
+    if (active_thread_unresolved_) {
+      ++stop_count_;
+    }
     ++active_thread_generation_;
     active_thread_condition_variable_.notify_all();
   }
@@ -1473,11 +1491,27 @@ bool XBDMDebugger::HaltAllResumingIfNeeded(uint32_t optimistic_max_wait) {
 
 bool XBDMDebugger::ResumeToApplyHalt(uint32_t max_wait_milliseconds) {
   LOG_DEBUGGER(trace) << "Resuming to apply deferred halt";
+  auto stops_before_resume = StopCount();
   if (!Go()) {
     LOG_DEBUGGER(error) << "Failed to resume to apply deferred halt";
     return false;
   }
 
+  // Resuming applies the halt, which produces "execution started", "execution
+  // stopped" and then a "break" notification that sets the active thread.
+  // Waiting for those notifications rather than polling avoids interrogating
+  // every thread, and ensures that they have been processed before the caller
+  // reports the stop (so they cannot be mistaken for a later stop).
+  if (WaitForActiveThreadAfterStop(
+          stops_before_resume,
+          kHaltAllThreadNotificationGracePeriodMilliseconds)) {
+    auto active_thread = ActiveThread();
+    if (active_thread && active_thread->stopped) {
+      return true;
+    }
+  }
+
+  LOG_DEBUGGER(trace) << "No break notification after deferred halt, polling";
   constexpr uint32_t kDelayPerLoopMilliseconds = 10;
   uint32_t waited = 0;
   auto stopped_thread = GetFirstStoppedThread();

@@ -130,6 +130,9 @@ class GDBBridge : public std::enable_shared_from_this<GDBBridge> {
   //! Abandons a wait started by MarkWaitingForStopPacket (e.g., because the
   //! target could not be resumed).
   void CancelWaitingForStopPacket();
+  //! Sends an error reply in place of the stop reply GDB is waiting for, if it
+  //! has not already been sent. GDB treats the error as the stop.
+  void SendErrorInsteadOfStopPacket(uint8_t error);
 
   //! Sends a stop packet for the debugger's active thread if GDB is still
   //! waiting on one after a stop with the given generation.

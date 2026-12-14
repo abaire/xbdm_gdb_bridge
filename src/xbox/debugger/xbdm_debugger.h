@@ -251,6 +251,15 @@ class XBDMDebugger {
   //! stop (e.g., by a break notification). Returns true if it was resolved.
   bool WaitForActiveThreadResolution(uint32_t max_wait_milliseconds);
 
+  //! Returns the number of "execution stopped" notifications processed so far.
+  uint32_t StopCount();
+
+  //! Waits up to the given time for a stop after `stop_count` stops had been
+  //! processed, and for that stop's active thread to be resolved (e.g., by a
+  //! break notification). Returns true if both happened.
+  bool WaitForActiveThreadAfterStop(uint32_t stop_count,
+                                    uint32_t max_wait_milliseconds);
+
  private:
   bool is_attached_{false};
   std::shared_ptr<XBDMContext> context_;
@@ -266,6 +275,9 @@ class XBDMDebugger {
   //! Incremented whenever the active thread or its resolution state changes.
   //! Guarded by threads_lock_.
   uint32_t active_thread_generation_{0};
+  //! Number of "execution stopped" notifications processed. Guarded by
+  //! threads_lock_.
+  uint32_t stop_count_{0};
 
   mutable std::recursive_mutex threads_lock_;
   //! Notified whenever the active thread or its resolution state changes.

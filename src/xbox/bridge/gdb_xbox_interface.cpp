@@ -51,14 +51,22 @@ void GDBXBOXInterface::StopGDBServer() {
     }
     gdb_server_removed_ = {};
   }
+  // Closing the client first stops further packets from being queued on the
+  // executor. Tasks on the executor use gdb_bridge_, so they must finish before
+  // it is released.
   if (gdb_bridge_) {
     gdb_bridge_->Stop();
-    gdb_bridge_.reset();
   }
   if (gdb_executor_) {
     gdb_executor_->stop();
     gdb_executor_->join();
     gdb_executor_.reset();
+  }
+  if (gdb_bridge_) {
+    // A client that was being connected while the executor stopped may have
+    // been added to the bridge.
+    gdb_bridge_->Stop();
+    gdb_bridge_.reset();
   }
 }
 
