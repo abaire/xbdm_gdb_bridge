@@ -76,9 +76,69 @@ DEBUGGER_TEST_CASE(ConnectToInvalidPortFails) {
   IPAddress addr("127.0.0.1:1");
   auto bad_ctx = std::make_shared<XBDMContext>("Client", addr, select_thread_);
 
-  debugger = std::make_unique<XBDMDebugger>(bad_ctx);
+  debugger = std::make_shared<XBDMDebugger>(bad_ctx);
   BOOST_CHECK(!debugger->Attach());
   BOOST_CHECK(!debugger->IsAttached());
+}
+
+//! A notification that is being handled when the owner releases the debugger
+//! keeps the debugger alive until the handler returns, rather than running on a
+//! destroyed debugger.
+DEBUGGER_TEST_CASE(NotificationInProgressKeepsDebuggerAlive) {
+  Bootup();
+  auto thread_id = server->AddThread("thread");
+  Connect();
+  AwaitQuiescence();
+
+  // Holds the debugger's break handler inside its stop reason request.
+  struct Gate {
+    std::mutex mutex;
+    std::condition_variable condition_variable;
+    bool entered{false};
+    bool released{false};
+  };
+  auto gate = std::make_shared<Gate>();
+  server->SetCommandHandler(
+      "isstopped", [this, gate](ClientTransport& client, const std::string&) {
+        {
+          std::unique_lock lock(gate->mutex);
+          gate->entered = true;
+          gate->condition_variable.notify_all();
+          gate->condition_variable.wait(lock, [&] { return gate->released; });
+        }
+        server->SendResponse(client, ERR_NOT_STOPPED);
+        return true;
+      });
+
+  BOOST_REQUIRE(server->SimulateExecutionBreakpoint(0x80002000, thread_id));
+  bool entered;
+  {
+    std::unique_lock lock(gate->mutex);
+    entered = gate->condition_variable.wait_for(lock, std::chrono::seconds(5),
+                                                [&] { return gate->entered; });
+  }
+
+  // Shutdown() would wait on the blocked mock, so the debugger is released
+  // while still attached.
+  std::weak_ptr<XBDMDebugger> weak_debugger = debugger;
+  debugger.reset();
+  BOOST_CHECK(entered);
+  BOOST_CHECK(!weak_debugger.expired());
+
+  {
+    const std::lock_guard lock(gate->mutex);
+    gate->released = true;
+  }
+  gate->condition_variable.notify_all();
+
+  // The handler completes and then releases the debugger.
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (!weak_debugger.expired() &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  BOOST_CHECK(weak_debugger.expired());
+  server->RemoveCommandHandler("isstopped");
 }
 
 DEBUGGER_TEST_CASE(ReconnectAfterDisconnectSucceeds) {
