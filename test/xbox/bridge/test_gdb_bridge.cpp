@@ -194,6 +194,9 @@ BRIDGE_TEST_CASE(InterruptWhileRunningWithoutPendingStopHalts) {
   interface->Context()->SendCommandSync(go);
   BOOST_REQUIRE(go->IsOK());
   BOOST_REQUIRE(server->GetExecutionState() == S_STARTED);
+  // The mock replies to "go" before it sends "execution started". The bridge
+  // must have seen the target resume, or it would treat the interrupt as stale.
+  AwaitNotificationProcessing();
 
   BOOST_REQUIRE(gdb.SendInterrupt());
   auto reply = gdb.Receive(kReplyTimeout);

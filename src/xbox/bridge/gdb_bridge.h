@@ -154,6 +154,7 @@ class GDBBridge : public std::enable_shared_from_this<GDBBridge> {
 
   std::vector<int32_t> thread_info_buffer_;
 
+  //! Guarded by stop_packet_lock_.
   int notification_handler_id_{0};
 
   bool send_thread_events_{false};

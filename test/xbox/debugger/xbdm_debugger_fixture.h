@@ -40,8 +40,16 @@ struct XBDMDebuggerFixture {
     server->Stop();
     server.reset();
 
+    // The SelectThread must be stopped before the context is shut down, as it
+    // delivers notifications to the context's notification executor.
     select_thread_->Stop();
     select_thread_.reset();
+
+    // A notification handler that is still running keeps the debugger, and so
+    // the context, alive. Shutting the context down abandons its requests and
+    // waits for the handler, so the context is never destroyed on its own
+    // notification thread.
+    context_->Shutdown();
     context_.reset();
   }
 

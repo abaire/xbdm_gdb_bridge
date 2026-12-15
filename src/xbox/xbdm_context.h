@@ -109,14 +109,17 @@ class XBDMContext : public std::enable_shared_from_this<XBDMContext> {
   //! Map of command processor name to dedicated transport channel.
   std::map<std::string, std::shared_ptr<XBDMTransport>> dedicated_transports_;
 
-  //! Guards the xbdm_control_executor_ pointer itself.
-  std::mutex control_executor_lock_;
-  std::shared_ptr<boost::asio::thread_pool> xbdm_control_executor_;
-  std::shared_ptr<boost::asio::thread_pool> notification_executor_;
-
   std::recursive_mutex notification_handler_lock_;
   int next_notification_handler_id_{1};
   std::map<int, NotificationHandler> notification_handlers_;
+
+  //! Guards the xbdm_control_executor_ pointer itself.
+  std::mutex control_executor_lock_;
+  // The executors are declared last so that, if the context is destroyed
+  // without Shutdown(), their threads are joined before the members their
+  // tasks use are destroyed.
+  std::shared_ptr<boost::asio::thread_pool> xbdm_control_executor_;
+  std::shared_ptr<boost::asio::thread_pool> notification_executor_;
 };
 
 #endif  // XBDM_GDB_BRIDGE_XBDM_CONTEXT_H
