@@ -25,14 +25,32 @@ set(ENV{NXDK_DIR} ${NXDK_DIR})
 set(TEST_TIMEOUT_SECONDS 2 CACHE INTERNAL "Default timeout for tests, in seconds")
 set(TEST_MOCK_XBDM_PORT 0 CACHE INTERNAL "Port used for the mock XBDM server in tests")
 
+get_filename_component(_CMAKE_BIN_DIR "${CMAKE_COMMAND}" DIRECTORY)
+set(_NXDK_ENV_CMD
+        ${CMAKE_COMMAND} -E env
+        "PATH=${NXDK_DIR}/bin:${_CMAKE_BIN_DIR}:$ENV{PATH}"
+        "NXDK_DIR=${NXDK_DIR}"
+)
+
 ExternalProject_Add(
         dyndxt_loader
         GIT_REPOSITORY https://github.com/abaire/nxdk_dyndxt.git
         GIT_TAG f7c6bceab191ea7218920bb662eb5132dfb212ea
-        CMAKE_ARGS
+        CONFIGURE_COMMAND
+        ${_NXDK_ENV_CMD}
+        ${CMAKE_COMMAND}
+        -G ${CMAKE_GENERATOR}
+        -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
         -DCMAKE_TOOLCHAIN_FILE=${NXDK_DIR}/share/toolchain-nxdk.cmake
         -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
         -DBUILD_TESTING=OFF
+        <SOURCE_DIR>
+        BUILD_COMMAND
+        ${_NXDK_ENV_CMD}
+        ${CMAKE_COMMAND} --build .
+        INSTALL_COMMAND
+        ${_NXDK_ENV_CMD}
+        ${CMAKE_COMMAND} --build . --target install
         BUILD_BYPRODUCTS
         <INSTALL_DIR>/lib/bootstrap_l1.asm.obj
         <INSTALL_DIR>/lib/bootstrap_l2.asm.obj
@@ -49,12 +67,23 @@ ExternalProject_Add(
         ntrc_dyndxt
         GIT_REPOSITORY https://github.com/abaire/nxdk_ntrc_dyndxt.git
         GIT_TAG cd163d957ec5f3c16d64c76a9a07f06192c42759
-        CMAKE_ARGS
+        CONFIGURE_COMMAND
+        ${_NXDK_ENV_CMD}
+        ${CMAKE_COMMAND}
+        -G ${CMAKE_GENERATOR}
+        -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
         -DCMAKE_TOOLCHAIN_FILE=${NXDK_DIR}/share/toolchain-nxdk.cmake
         -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
         -DBUILD_TESTING=OFF
         -DENABLE_VERBOSE_DEBUG=OFF
         -DENABLE_EXTRA_VERBOSE_DEBUG=OFF
+        <SOURCE_DIR>
+        BUILD_COMMAND
+        ${_NXDK_ENV_CMD}
+        ${CMAKE_COMMAND} --build .
+        INSTALL_COMMAND
+        ${_NXDK_ENV_CMD}
+        ${CMAKE_COMMAND} --build . --target install
         BUILD_BYPRODUCTS
         <INSTALL_DIR>/lib/libntrc_dyndxt.dll
         <INSTALL_DIR>/include/ntrc_dyndxt.h
