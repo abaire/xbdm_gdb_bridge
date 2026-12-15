@@ -27,12 +27,20 @@ bool GDBXBOXInterface::StartGDBServer(const IPAddress& address) {
       name_ + "__gdb_server", [this](int sock, IPAddress& address) {
         this->OnGDBClientConnected(sock, address);
       });
+  // The server must be listening before it is added to the SelectThread. The
+  // SelectThread only polls sockets that are valid when it builds its fd set,
+  // and nothing wakes it once Listen() completes, so a client could otherwise
+  // wait indefinitely to be accepted.
+  if (!gdb_server_->Listen(address)) {
+    gdb_server_.reset();
+    return false;
+  }
+
   auto removed = std::make_shared<std::promise<void>>();
   gdb_server_removed_ = removed->get_future().share();
   select_thread_->AddConnection(gdb_server_,
                                 [removed]() { removed->set_value(); });
-
-  return gdb_server_->Listen(address);
+  return true;
 }
 
 void GDBXBOXInterface::StopGDBServer() {

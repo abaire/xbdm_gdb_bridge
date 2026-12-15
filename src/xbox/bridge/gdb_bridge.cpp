@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include <set>
+#include <utility>
 
 #include "configure.h"
 #include "gdb/gdb_packet.h"
@@ -53,24 +54,39 @@ bool GDBBridge::AddTransport(std::shared_ptr<GDBTransport> transport) {
   // anywhere. The context could be extended to allow a "last" handler or the
   // debugger could hold a weak_ptr to a notification listener (this class) to
   // be notified once it has finished processing notifications from the context.
-  xbdm_->UnregisterNotificationHandler(notification_handler_id_);
   // Notifications may be dispatched after this bridge has been destroyed, so
   // the handler must not retain a raw pointer.
-  notification_handler_id_ = xbdm_->RegisterNotificationHandler(
+  auto handler_id = xbdm_->RegisterNotificationHandler(
       [weak_this = weak_from_this()](
           const std::shared_ptr<XBDMNotification>& notification, XBDMContext&) {
         if (auto bridge = weak_this.lock()) {
           bridge->OnNotification(notification);
         }
       });
+  // Stop() may run concurrently on another thread, so the id is exchanged under
+  // the lock to ensure that one of them unregisters each handler.
+  int previous_handler_id;
+  {
+    const std::lock_guard lock(stop_packet_lock_);
+    previous_handler_id = std::exchange(notification_handler_id_, handler_id);
+  }
+  if (previous_handler_id) {
+    xbdm_->UnregisterNotificationHandler(previous_handler_id);
+  }
 
   return true;
 }
 
 void GDBBridge::Stop() {
-  if (notification_handler_id_) {
-    xbdm_->UnregisterNotificationHandler(notification_handler_id_);
-    notification_handler_id_ = 0;
+  // AddTransport() may run concurrently on the executor, so the id is exchanged
+  // under the lock to ensure that one of them unregisters each handler.
+  int handler_id;
+  {
+    const std::lock_guard lock(stop_packet_lock_);
+    handler_id = std::exchange(notification_handler_id_, 0);
+  }
+  if (handler_id) {
+    xbdm_->UnregisterNotificationHandler(handler_id);
   }
 
   // The transport is closed but not released: a notification that was already

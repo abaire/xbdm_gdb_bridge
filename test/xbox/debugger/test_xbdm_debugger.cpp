@@ -79,6 +79,7 @@ DEBUGGER_TEST_CASE(ConnectToInvalidPortFails) {
   debugger = std::make_shared<XBDMDebugger>(bad_ctx);
   BOOST_CHECK(!debugger->Attach());
   BOOST_CHECK(!debugger->IsAttached());
+  bad_ctx->Shutdown();
 }
 
 //! A notification that is being handled when the owner releases the debugger
